@@ -8,7 +8,7 @@ import { Check, Cpu, Palette, RefreshCw, ScrollText, SlidersHorizontal, User } f
 import { ProvidersSection } from "../components/Providers";
 import "../styles/pages.css";
 import { DEFAULT_APPEARANCE, useStore, useToast, type Action } from "../store";
-import { themePatch, themes } from "../themes";
+import { PRESETS, currentPreset, presetPatch, themePatch, themes } from "../themes";
 import { ACCENTS, FONTS, bestText, fixAccent, fontFamily, themeChecks } from "../appearance";
 import { Field, PageHead, Toggle, modKey, useErrors } from "../components/ui";
 import { NAV } from "../components/Sidebar";
@@ -215,6 +215,23 @@ function AppearanceSection() {
             </button>
           ))}
         </div>
+      </div>
+
+      <div className="field">
+        Presets
+        <div className="preset-grid">
+          {PRESETS.map((p) => {
+            const on = currentPreset(a)?.id === p.id;
+            return (
+              <button key={p.id} className={`preset ${on ? "on" : ""}`} title={p.hint} aria-pressed={on} onClick={() => { set(presetPatch(p)); toast(`${p.label} theme`, "info"); }} style={{ background: p.bg, color: p.text }}>
+                <span className="preset-dot" style={{ background: p.accent }} />
+                <span className="preset-name">{p.label}</span>
+                {on && <Check size={13} style={{ marginLeft: "auto", color: p.accent }} />}
+              </button>
+            );
+          })}
+        </div>
+        <span className="faint small">A full set of colours and a font. Pick one, then change anything you like.</span>
       </div>
 
       {a.theme === "custom" && (
