@@ -1,4 +1,6 @@
-use std::path::Path;
+pub mod data;
+
+use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 
 use rusqlite::Connection;
@@ -42,22 +44,42 @@ pub struct AuditEntry {
 
 pub struct Db {
     conn: Mutex<Connection>,
+    /// The database file; `None` for the in-memory store used in tests.
+    path: Option<PathBuf>,
 }
 
 impl Db {
+    /// Open (and migrate) the store. A restore asked for in Settings is applied first, a
+    /// database from a newer KALYPSO is refused, and a backup is taken before any migration.
     pub fn open(path: &Path) -> Result<Self> {
-        Self::init(Connection::open(path)?)
+        data::apply_pending_restore(path)?;
+        let conn = Connection::open(path)?;
+        tune(&conn)?;
+        let applied: i64 = conn.pragma_query_value(None, "user_version", |r| r.get(0))?;
+        if applied as usize > MIGRATIONS.len() {
+            return Err(KalypsoError::Invalid(format!(
+                "this database was written by a newer version of KALYPSO (schema {applied}, this app knows {}). Update KALYPSO to open it; nothing was changed.",
+                MIGRATIONS.len()
+            )));
+        }
+        if applied > 0 && (applied as usize) < MIGRATIONS.len() {
+            data::backup_file(&conn, path, &format!("pre-v{}", MIGRATIONS.len()))?;
+        }
+        migrate(&conn)?;
+        data::check_integrity(&conn)?;
+        data::enable_incremental_vacuum(&conn)?;
+        Ok(Self { conn: Mutex::new(conn), path: Some(path.to_path_buf()) })
     }
 
     pub fn open_in_memory() -> Result<Self> {
-        Self::init(Connection::open_in_memory()?)
+        let conn = Connection::open_in_memory()?;
+        tune(&conn)?;
+        migrate(&conn)?;
+        Ok(Self { conn: Mutex::new(conn), path: None })
     }
 
-    fn init(conn: Connection) -> Result<Self> {
-        conn.pragma_update(None, "foreign_keys", "ON")?;
-        conn.pragma_update(None, "journal_mode", "WAL")?;
-        migrate(&conn)?;
-        Ok(Self { conn: Mutex::new(conn) })
+    pub fn path(&self) -> Option<&Path> {
+        self.path.as_deref()
     }
 
     /// Run `f` with exclusive access to the connection.
@@ -114,6 +136,15 @@ impl Db {
             Ok(rows.collect::<std::result::Result<Vec<_>, _>>()?)
         })
     }
+}
+
+/// Connection settings for a local, single-writer store under WAL.
+fn tune(conn: &Connection) -> Result<()> {
+    conn.pragma_update(None, "foreign_keys", "ON")?;
+    conn.pragma_update(None, "journal_mode", "WAL")?;
+    conn.pragma_update(None, "busy_timeout", 5000)?;
+    conn.pragma_update(None, "synchronous", "NORMAL")?;
+    Ok(())
 }
 
 fn migrate(conn: &Connection) -> Result<()> {

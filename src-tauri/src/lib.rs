@@ -75,6 +75,12 @@ pub fn register<R: tauri::Runtime>(builder: tauri::Builder<R>) -> tauri::Builder
         ipc::setup_key_check,
         ipc::app_restart,
         ipc::audit_list,
+        ipc::data_info,
+        ipc::data_backup,
+        ipc::data_restore,
+        ipc::data_restore_cancel,
+        ipc::data_set_retention,
+        ipc::data_prune,
         ipc::settings_get,
         ipc::settings_set,
         ipc::ns_list,
@@ -261,6 +267,28 @@ pub fn run() {
         // The master agent manages the others through the gateway.
         gw.set_agents(agents.clone());
         events::spawn_agent_events(app.handle().clone(), agents.clone(), gw.subscribe_blocks());
+        // Store upkeep (#130): a daily backup and the retention clean-up, checked hourly.
+        {
+            let db = db.clone();
+            tauri::async_runtime::spawn(async move {
+                tokio::time::sleep(std::time::Duration::from_secs(60)).await;
+                loop {
+                    let db2 = db.clone();
+                    let _ = tokio::task::spawn_blocking(move || {
+                        if let Err(e) = db2.daily_backup_if_due() {
+                            tracing::warn!(error = %e, "daily backup failed");
+                        }
+                        match db2.prune() {
+                            Ok(r) if r.runs > 0 => tracing::info!(runs = r.runs, events = r.events, freed = r.freed, "old runs removed"),
+                            Ok(_) => {}
+                            Err(e) => tracing::warn!(error = %e, "retention clean-up failed"),
+                        }
+                    })
+                    .await;
+                    tokio::time::sleep(std::time::Duration::from_secs(3600)).await;
+                }
+            });
+        }
         // GitHub accounts (#100): checked as KALYPSO starts, then hourly, so a revoked token
         // shows "Reconnect" and expiring ones are refreshed before they lapse.
         let github = github::GitHub::default();

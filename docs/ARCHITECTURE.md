@@ -359,6 +359,8 @@ The gateway (§4.5) checks the applicable caps before forwarding each request; w
 
 ## 5. Data model (SQLite)
 
+**Keeping the store healthy (#130).** One file (`kalypso.db`) in the app data dir, opened with WAL, `busy_timeout = 5000`, `synchronous = NORMAL` and `auto_vacuum = INCREMENTAL`. On open: a restore chosen in Settings is applied first (after a `before-restore` copy of the current file), a database whose `user_version` is newer than the app is refused with a clear error, a `pre-v<N>` copy is taken before any migration, and `PRAGMA quick_check` runs after them. Backups are `VACUUM INTO` copies in `backups/` (daily, kept 7; safety copies kept 3); vault values stay sealed in them. An hourly job takes the daily copy and applies retention: finished runs and their transcripts and rule logs older than `data.retention_days` (default 30, 0 keeps forever), spend history after 400 days and the audit log after a year, then `incremental_vacuum` gives the space back. Settings → Data shows the size and backups, backs up now, schedules a restore and sets retention. Full-text search over transcripts (FTS5) arrives with #129.
+
 ```
 namespaces(id PK, name, color, description, created_at)
 sandboxes(id PK, ns FK, name, runtime, image, cpu, mem_mb, network, status, container_ref, created_at)

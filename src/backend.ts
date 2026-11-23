@@ -2,6 +2,9 @@ import { useEffect, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import type { PullRequest } from "./bindings/PullRequest";
+import type { BackupInfo } from "./bindings/BackupInfo";
+import type { DataInfo } from "./bindings/DataInfo";
+import type { PruneReport } from "./bindings/PruneReport";
 import type { GhInfo } from "./bindings/GhInfo";
 import type { Account } from "./bindings/Account";
 import type { DeviceStart } from "./bindings/DeviceStart";
@@ -82,6 +85,12 @@ export const api = {
   setupKeyCheck: (ns: string) => invoke<KeyCheck>("setup_key_check", { ns }),
   appRestart: () => invoke<void>("app_restart"),
   auditList: (ns: string | null, action: string | null, limit = 200) => invoke<AuditEntry[]>("audit_list", { ns, action, limit }),
+  dataInfo: () => invoke<DataInfo>("data_info"),
+  dataBackup: () => invoke<BackupInfo>("data_backup"),
+  dataRestore: (name: string) => invoke<void>("data_restore", { name }),
+  dataRestoreCancel: () => invoke<void>("data_restore_cancel"),
+  dataSetRetention: (days: number) => invoke<void>("data_set_retention", { days }),
+  dataPrune: () => invoke<PruneReport>("data_prune"),
   settingsGet: (key: string) => invoke<unknown>("settings_get", { key }),
   settingsSet: (key: string, value: unknown) => invoke<void>("settings_set", { key, value }),
   nsList: () => invoke<NsRecord[]>("ns_list"),
