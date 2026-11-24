@@ -36,7 +36,9 @@ plans (work the user can follow on the Board):
   kx-agent plan-wait PLAN_ID [--timeout S]      wait until every step has finished, then show the results
   kx-agent plan-show PLAN_ID                    where each step stands now
   kx-agent task-wait TASK_ID | task-show TASK_ID | task-log TASK_ID
-  kx-agent cancel TASK_ID | retry TASK_ID | reassign TASK_ID AGENT`;
+  kx-agent cancel TASK_ID | retry TASK_ID | reassign TASK_ID AGENT
+  kx-agent steer PLAN_ID "new instructions"     pass the user's change on to the running and waiting steps
+  kx-agent plan-stop PLAN_ID                    cancel every step that hasn't finished`;
 
 function die(msg, code = 2) {
   process.stderr.write(`kx-agent: ${msg}\n`);
@@ -225,6 +227,19 @@ try {
     case "plan-show": {
       if (!name) die("usage: kx-agent plan-show PLAN_ID");
       process.stdout.write(planReport(await call("GET", `/${enc(name)}`, undefined, "/_kalypso/plans")) + "\n");
+      break;
+    }
+    case "steer": {
+      const text = pos.slice(1).join(" ").trim();
+      if (!name || !text) die('usage: kx-agent steer PLAN_ID "the new instructions"');
+      const r = await call("POST", `/${enc(name)}/steer`, { text }, "/_kalypso/plans");
+      process.stdout.write(`Passed on to ${r.running} running and ${r.waiting} waiting step${r.running + r.waiting === 1 ? "" : "s"}.\n`);
+      break;
+    }
+    case "plan-stop": {
+      if (!name) die("usage: kx-agent plan-stop PLAN_ID");
+      const r = await call("POST", `/${enc(name)}/stop`, {}, "/_kalypso/plans");
+      process.stdout.write(`Stopped ${r.stopped} step${r.stopped === 1 ? "" : "s"}.\n`);
       break;
     }
     case "task-wait":

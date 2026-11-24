@@ -139,6 +139,8 @@ export const api = {
   taskActivity: (ns: string, id: string) => invoke<AgentEvent[]>("task_activity", { ns, id }),
   taskRetry: (ns: string, id: string) => invoke<TaskRecord>("task_retry", { ns, id }),
   taskCancel: (ns: string, id: string) => invoke<TaskRecord>("task_cancel", { ns, id }),
+  planSteer: (ns: string, id: string, text: string) => invoke<[number, number]>("plan_steer", { ns, id, text }),
+  planStop: (ns: string, id: string) => invoke<number>("plan_stop", { ns, id }),
   taskCreate: (ns: string, task: NewTask) => invoke<TaskRecord>("task_create", { ns, task }),
   taskUpdate: (ns: string, id: string, patch: TaskPatch) => invoke<TaskRecord>("task_update", { ns, id, patch }),
   taskMove: (ns: string, id: string, status: string) => invoke<TaskRecord>("task_move", { ns, id, status }),
@@ -246,6 +248,8 @@ export function useBudgetOverview(ns: string) {
 
 /** A tool call waiting for the user (src-tauri/src/policy.rs). */
 export const onPolicyApproval = (fn: (e: ApprovalRequest) => void) => listen<ApprovalRequest>("policy://approval", (e) => fn(e.payload));
+/** An approval stopped waiting: answered anywhere (here or in the chat), or timed out. */
+export const onPolicySettled = (fn: (id: string) => void) => listen<string>("policy://settled", (e) => fn(e.payload));
 /** A policy decision was logged in this namespace. */
 export const onPolicyLog = (fn: (ns: string) => void) => listen<string>("policy://log", (e) => fn(e.payload));
 

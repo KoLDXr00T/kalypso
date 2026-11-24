@@ -144,6 +144,8 @@ pub fn register<R: tauri::Runtime>(builder: tauri::Builder<R>) -> tauri::Builder
         ipc::task_activity,
         ipc::task_retry,
         ipc::task_cancel,
+        ipc::plan_steer,
+        ipc::plan_stop,
         ipc::task_create,
         ipc::task_update,
         ipc::task_move,
@@ -247,6 +249,7 @@ pub fn run() {
         events::spawn_usage_events(app.handle().clone(), gw.subscribe());
         events::spawn_budget_alerts(app.handle().clone(), gw.subscribe_alerts());
         events::spawn_policy_events(app.handle().clone(), gw.approvals.subscribe(), gw.subscribe_policy_log());
+        events::spawn_approval_settled(app.handle().clone(), gw.approvals.subscribe_settled());
         // Agents that were running when KALYPSO quit aren't supervised any more.
         gateway::secrets::reset_after_restart(&db)?;
         let reset = agent::reset_after_restart(&db)?;

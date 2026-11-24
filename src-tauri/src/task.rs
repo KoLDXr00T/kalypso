@@ -69,6 +69,8 @@ pub struct Task {
     #[serde(skip)]
     #[ts(skip)]
     input_event: i64,
+    /// Extra instructions sent while it ran; each one is answered before the task ends.
+    pub steers: u32,
 }
 
 #[derive(Debug, Clone, Deserialize, TS)]
@@ -108,7 +110,7 @@ const SELECT: &str = "SELECT t.id, t.ns, t.agent_id, t.title, t.description, t.p
        t.spent_micros + CASE WHEN t.status = 'running' AND t.started_at IS NOT NULL
          THEN COALESCE((SELECT SUM(u.cost_micros) FROM usage_events u JOIN gateway_keys k ON k.id = u.key_id
                         WHERE k.sandbox_id = a.sandbox_id AND u.ts >= t.started_at), 0) ELSE 0 END,
-       t.run_id, t.input_event, t.plan_id, t.depends_on, t.created_by, t.max_attempts
+       t.run_id, t.input_event, t.plan_id, t.depends_on, t.created_by, t.max_attempts, t.steers
   FROM tasks t JOIN agents a ON a.id = t.agent_id";
 
 fn row(r: &rusqlite::Row) -> rusqlite::Result<Task> {
@@ -135,6 +137,7 @@ fn row(r: &rusqlite::Row) -> rusqlite::Result<Task> {
         depends_on: r.get::<_, String>(19)?.split(',').filter(|s| !s.is_empty()).map(str::to_string).collect(),
         created_by: r.get(20)?,
         max_attempts: r.get::<_, i64>(21)?.max(1) as u32,
+        steers: r.get::<_, i64>(22)?.max(0) as u32,
     })
 }
 
@@ -519,7 +522,9 @@ fn next_step(db: &Db, a: &AgentRecord, live: bool) -> Result<Step> {
         let events =
             if t.run_id.is_empty() { vec![] } else { agent::events(db, &a.ns, &t.run_id, t.input_event, 2000).unwrap_or_default() };
         let said = events.iter().filter(|e| e.kind == "text").map(|e| e.text.as_str()).collect::<Vec<_>>().join("\n\n");
-        if let Some(end) = events.iter().find(|e| e.kind == "result" || e.kind == "error") {
+        // Each steering message is a turn of its own: the task ends with the answer to the last one.
+        let ends: Vec<&agent::AgentEvent> = events.iter().filter(|e| e.kind == "result" || e.kind == "error").collect();
+        if let Some(end) = ends.get(t.steers as usize).copied() {
             return Ok(if end.kind == "result" {
                 Step::Finish(t.clone(), "review", end.text.clone(), said)
             } else {
@@ -595,6 +600,54 @@ impl Board {
         for id in agents {
             self.pump(ns, &id).await;
         }
+    }
+
+    /// Pass new instructions on to a plan (#90): running steps get them as a message (and the
+    /// task then ends with the answer to it), waiting steps get them added to their brief.
+    /// Returns (running, waiting) steps reached.
+    pub async fn steer(&self, ns: &str, plan_id: &str, text: &str, by: &str) -> Result<(u32, u32)> {
+        let text = text.trim();
+        if text.is_empty() {
+            return Err(KalypsoError::Invalid("say what should change".into()));
+        }
+        if text.chars().count() > MAX_NOTE {
+            return Err(KalypsoError::Invalid(format!("keep it under {MAX_NOTE} characters")));
+        }
+        let p = plan(&self.db, ns, plan_id)?;
+        let (mut running, mut waiting) = (0, 0);
+        for t in &p.tasks {
+            match t.status.as_str() {
+                "running" => {
+                    let msg = format!("Update from {by} while you work on \"{}\":\n{text}\n\nTake this into account, then reply with your summary as before.", t.title);
+                    self.sup.send(ns, &t.agent_id, &msg).await?;
+                    self.db.with(|c| Ok(c.execute("UPDATE tasks SET steers = steers + 1 WHERE id = ?1", [&t.id])?))?;
+                    running += 1;
+                }
+                "queued" => {
+                    let brief = clip(&format!("{}\n\nUpdate from {by}: {text}", t.description), MAX_DESCRIPTION);
+                    self.db.with(|c| Ok(c.execute("UPDATE tasks SET description = ?2 WHERE id = ?1", (&t.id, brief.trim()))?))?;
+                    waiting += 1;
+                }
+                _ => {}
+            }
+        }
+        self.changed(ns);
+        Ok((running, waiting))
+    }
+
+    /// Stop a whole plan: every step not finished is cancelled, and agents working on one stop.
+    pub async fn stop_plan(&self, ns: &str, plan_id: &str, by: &str) -> Result<u32> {
+        let p = plan(&self.db, ns, plan_id)?;
+        let mut stopped = 0;
+        for t in p.tasks.iter().filter(|t| matches!(t.status.as_str(), "queued" | "running")) {
+            cancel(&self.db, ns, &t.id, by)?;
+            if t.status == "running" {
+                let _ = self.sup.stop(ns, &t.agent_id, &format!("plan stopped by {by}")).await;
+            }
+            stopped += 1;
+        }
+        self.changed(ns);
+        Ok(stopped)
     }
 
     /// After a pump: if a task ended, give the tasks that may have been waiting on it a look.
@@ -685,7 +738,7 @@ impl Board {
                     Ok((run_id, event)) => {
                         let r = self.db.with(|c| {
                             c.execute(
-                                "UPDATE tasks SET status = 'running', status_note = '', run_id = ?2, input_event = ?3,
+                                "UPDATE tasks SET status = 'running', status_note = '', run_id = ?2, input_event = ?3, steers = 0,
                                    attempts = attempts + 1, started_at = CURRENT_TIMESTAMP, finished_at = NULL
                                  WHERE id = ?1",
                                 (&t.id, &run_id, event),
@@ -1007,6 +1060,25 @@ mod tests {
         let t2 = task(&db, &a.id, "Break it", "normal");
         let run2 = hand(&db, &a, &t2);
         assert_eq!(answer(&db, &a, &run2, "error", "nope"), "failed");
+    }
+
+    #[test]
+    fn a_steered_step_ends_with_the_answer_to_the_last_message() {
+        let db = db();
+        let api = status(&db, &worker_agent(&db, "api"), "running", "");
+        let p = create_plan(&db, "work", "Store sessions").unwrap();
+        let t = create_delegated(&db, "work", &p.id, &api.id, "Pick a database", "", &[]).unwrap();
+        let Step::Hand(h) = next_step(&db, &api, true).unwrap() else { panic!() };
+        let run = hand(&db, &api, &h);
+        // The user steers while it works: the message is queued behind the current turn.
+        db.with(|c| Ok(c.execute("UPDATE tasks SET steers = steers + 1 WHERE id = ?1", [&t.id])?)).unwrap();
+        agent::add_event(&db, &run, "input", "Update from you: use Postgres, not SQLite").unwrap();
+        // The first turn's answer doesn't end it...
+        agent::add_event(&db, &run, "result", "Chose SQLite").unwrap();
+        assert_eq!(next_step(&db, &api, true).unwrap(), Step::Nothing, "waits for the steered turn");
+        // ...the answer to the steering message does.
+        assert_eq!(answer(&db, &api, &run, "result", "Switched to Postgres"), "done");
+        assert_eq!(get(&db, "work", &t.id).unwrap().status_note, "Switched to Postgres");
     }
 
     #[test]

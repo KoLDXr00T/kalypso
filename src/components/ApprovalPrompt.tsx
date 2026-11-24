@@ -1,7 +1,7 @@
 import { useEffect, useState } from "react";
 import { createPortal } from "react-dom";
 import { Hand } from "lucide-react";
-import { api, errorMessage, isLive, onPolicyApproval } from "../backend";
+import { api, errorMessage, isLive, onPolicyApproval, onPolicySettled } from "../backend";
 import type { ApprovalRequest } from "../bindings/ApprovalRequest";
 import { useStore, useToast } from "../store";
 
@@ -18,11 +18,14 @@ export function ApprovalPrompt() {
     const off = onPolicyApproval((r) => {
       if (r.ns === state.ns) setQueue((q) => (q.some((x) => x.id === r.id) ? q : [...q, r]));
     });
-    return () => void off.then((f) => f());
+    // Answered elsewhere (the chat) or timed out: drop it here too.
+    const settled = onPolicySettled((id) => setQueue((q) => q.filter((x) => x.id !== id)));
+    return () => { void off.then((f) => f()); void settled.then((f) => f()); };
   }, [state.ns, state.session]);
 
   const req = queue[0];
-  if (!req) return null;
+  // On Ask, approvals show inside the conversation instead (#90).
+  if (!req || state.view === "chat") return null;
 
   const answer = (approve: boolean) => {
     api.policyDecide(req.ns, req.id, approve, approve && remember)

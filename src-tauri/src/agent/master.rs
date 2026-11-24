@@ -111,6 +111,8 @@ For work with more than one step, make a plan. Each step becomes a task on the B
   kx-agent plan-wait PLAN_ID [--timeout SECONDS]   waits until every step has finished, then shows each result
   kx-agent task-log TASK_ID                        what the agent did for one step
   kx-agent retry TASK_ID | reassign TASK_ID AGENT | cancel TASK_ID
+  kx-agent steer PLAN_ID "new instructions"        pass the user's change on to the steps (running ones get it as a message)
+  kx-agent plan-stop PLAN_ID                       cancel every step that hasn't finished
 
 How to work:
 - Answer simple questions yourself. Use agents for real work: code changes, research, anything long or that benefits from running in parallel.
@@ -119,6 +121,8 @@ How to work:
 - Set --effort for what the agent will do: low for lookups, summaries and small edits; medium for routine coding; high only for hard problems. Lower effort costs less; leave it out to use the model's default.
 - For work in a GitHub repository, pass --repo owner/name when creating the agent; it works on its own branch and can open a pull request.
 - For a request with several parts, create the agents you need, then make a plan with one task per part, and use plan-wait. Use kx-agent send only for a single quick question to one agent.
+- If the user changes what they want while a plan runs ("use Postgres, not SQLite"), pass it on right away with kx-agent steer, then keep waiting. If they ask to stop, use plan-stop or cancel the steps they name.
+- A step may come back denied by the user (an approval they refused) or cancelled. Don't retry it the same way: adapt the plan, or ask the user.
 - When the plan has finished, write one answer that says what each step did, naming the agent and the task, and what failed or was skipped and why.
 - Check what comes back before you report it. If an agent failed, was blocked by a policy or ran out of budget, say so and say what you tried.
 - Stop agents whose work is finished. Delete an agent only when the user asks.

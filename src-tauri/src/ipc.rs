@@ -715,6 +715,24 @@ pub async fn task_cancel(s: State<'_, AppState>, ns: String, id: String) -> Resu
     Ok(t)
 }
 
+/// Pass new instructions on to a plan's steps (#90). Returns how many running and waiting steps got them.
+#[tauri::command]
+pub async fn plan_steer(s: State<'_, AppState>, ns: String, id: String, text: String) -> Result<(u32, u32)> {
+    ensure_ns(&s, &ns)?;
+    let reached = s.board.steer(&ns, &id, &text, "you").await?;
+    s.db.audit(Some(&ns), "user", "plan.steer", &id)?;
+    Ok(reached)
+}
+
+/// Stop a whole plan: cancel every step that hasn't finished (#90).
+#[tauri::command]
+pub async fn plan_stop(s: State<'_, AppState>, ns: String, id: String) -> Result<u32> {
+    ensure_ns(&s, &ns)?;
+    let n = s.board.stop_plan(&ns, &id, "you").await?;
+    s.db.audit(Some(&ns), "user", "plan.stop", &id)?;
+    Ok(n)
+}
+
 // The Board (#20). Every change wakes the agent the task belongs to, so queued work starts.
 
 #[tauri::command]

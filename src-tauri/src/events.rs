@@ -14,6 +14,8 @@ pub const USAGE: &str = "usage://event";
 pub const BUDGET_ALERT: &str = "budget://alert";
 pub const POLICY_APPROVAL: &str = "policy://approval";
 pub const POLICY_LOG: &str = "policy://log";
+/// An approval stopped waiting (answered anywhere, or timed out); the payload is its id.
+pub const POLICY_SETTLED: &str = "policy://settled";
 pub const AGENT_UPDATE: &str = "agent://update";
 /// A namespace's Board changed (src/task.rs); the payload is the namespace.
 pub const TASK_CHANGED: &str = "task://changed";
@@ -204,6 +206,21 @@ pub fn spawn_task_events(app: AppHandle, mut changes: tokio::sync::broadcast::Re
             match changes.recv().await {
                 Ok(ns) => {
                     let _ = app.emit(TASK_CHANGED, &ns);
+                }
+                Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => continue,
+                Err(_) => return,
+            }
+        }
+    });
+}
+
+/// Tell every window when an approval stops waiting, so the chat and the app-wide prompt agree.
+pub fn spawn_approval_settled(app: AppHandle, mut settled: tokio::sync::broadcast::Receiver<String>) {
+    tauri::async_runtime::spawn(async move {
+        loop {
+            match settled.recv().await {
+                Ok(id) => {
+                    let _ = app.emit(POLICY_SETTLED, &id);
                 }
                 Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => continue,
                 Err(_) => return,

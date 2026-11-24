@@ -565,6 +565,8 @@ impl Gateway {
             .route("/_kalypso/plans", post(tasks::create_plan))
             .route("/_kalypso/plans/{id}", get(tasks::show_plan))
             .route("/_kalypso/plans/{id}/tasks", post(tasks::create_task))
+            .route("/_kalypso/plans/{id}/steer", post(tasks::steer_plan))
+            .route("/_kalypso/plans/{id}/stop", post(tasks::stop_plan))
             .route("/_kalypso/tasks/{id}", get(tasks::show_task))
             .route("/_kalypso/tasks/{id}/log", get(tasks::task_log))
             .route("/_kalypso/tasks/{id}/{action}", post(tasks::act))

@@ -720,6 +720,8 @@ async fn only_the_master_agent_manages_agents() {
     let rt = crate::sandbox::Runtime::with(vec![]);
     let sup = crate::agent::supervisor::Supervisor::new(db.clone(), vault.clone(), rt);
     gw.set_board(crate::task::Board::new(db.clone(), sup));
+    // Paused, so its steps stay queued (there's no container engine here to start it).
+    crate::agent::set_status(&db, &first_agent_id(&db), "paused", "by you").unwrap();
     let base = url.trim_end_matches("/agents").to_string();
     let r = http.post(format!("{base}/plans")).bearer_auth(&worker_key).json(&serde_json::json!({ "title": "x" })).send().await.unwrap();
     assert_eq!(r.status(), 403, "a worker can't make plans");
@@ -755,6 +757,29 @@ async fn only_the_master_agent_manages_agents() {
         http.get(format!("{base}/plans/{pid}")).bearer_auth(&master_key).send().await.unwrap().json().await.unwrap();
     assert_eq!(shown["tasks"].as_array().unwrap().len(), 2);
     assert_eq!(shown["tasks"][1]["after"][0].as_str(), Some(first["id"].as_str().unwrap()));
+    // Steering reaches the step still waiting; a worker can't steer; stopping cancels what's left.
+    let steer = |key: &str| {
+        http.post(format!("{base}/plans/{pid}/steer"))
+            .bearer_auth(key)
+            .json(&serde_json::json!({ "text": "use Postgres, not SQLite" }))
+            .send()
+    };
+    assert_eq!(steer(&worker_key).await.unwrap().status(), 403);
+    let reached: serde_json::Value = steer(&master_key).await.unwrap().json().await.unwrap();
+    assert_eq!((reached["running"].as_u64(), reached["waiting"].as_u64()), (Some(0), Some(2)));
+    let waiting = crate::task::plan(&db, "work", &pid).unwrap().tasks.into_iter().find(|t| t.title == "Document it").unwrap();
+    assert!(waiting.description.contains("use Postgres, not SQLite"), "{}", waiting.description);
+    let stopped: serde_json::Value = http
+        .post(format!("{base}/plans/{pid}/stop"))
+        .bearer_auth(&master_key)
+        .json(&serde_json::json!({}))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(stopped["stopped"].as_u64(), Some(2), "both unfinished steps");
     let r = http.post(format!("{base}/tasks/{tid}/cancel")).bearer_auth(&master_key).json(&serde_json::json!({})).send().await.unwrap();
     assert_eq!(r.status(), 200);
     // A task a person made on the Board is theirs.

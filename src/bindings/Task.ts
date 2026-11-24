@@ -44,4 +44,8 @@ created_by: string,
 /**
  * Attempts a failure may use before it stays failed.
  */
-max_attempts: number, };
+max_attempts: number, 
+/**
+ * Extra instructions sent while it ran; each one is answered before the task ends.
+ */
+steers: number, };

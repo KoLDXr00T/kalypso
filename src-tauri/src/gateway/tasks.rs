@@ -288,3 +288,46 @@ pub async fn act(
         Err(e) => error(e),
     }
 }
+
+#[derive(Deserialize)]
+pub struct Steer {
+    text: String,
+}
+
+/// `POST /_kalypso/plans/{id}/steer`: pass the user's new instructions on to the plan's steps.
+pub async fn steer_plan(State(gw): State<Arc<Gateway>>, headers: HeaderMap, Path(id): Path<String>, Json(req): Json<Steer>) -> Response {
+    let (me, _) = match caller(&gw, &headers) {
+        Ok(c) => c,
+        Err(r) => return r,
+    };
+    let b = match board(&gw) {
+        Ok(b) => b,
+        Err(r) => return r,
+    };
+    match b.steer(&me.ns, &id, &req.text, "the user").await {
+        Ok((running, waiting)) => {
+            let _ = gw.db.audit(Some(&me.ns), &me.name, "master.plan.steer", &id);
+            Json(json!({ "running": running, "waiting": waiting })).into_response()
+        }
+        Err(e) => error(e),
+    }
+}
+
+/// `POST /_kalypso/plans/{id}/stop`: cancel every step that hasn't finished.
+pub async fn stop_plan(State(gw): State<Arc<Gateway>>, headers: HeaderMap, Path(id): Path<String>) -> Response {
+    let (me, _) = match caller(&gw, &headers) {
+        Ok(c) => c,
+        Err(r) => return r,
+    };
+    let b = match board(&gw) {
+        Ok(b) => b,
+        Err(r) => return r,
+    };
+    match b.stop_plan(&me.ns, &id, &me.name).await {
+        Ok(n) => {
+            let _ = gw.db.audit(Some(&me.ns), &me.name, "master.plan.stop", &id);
+            Json(json!({ "stopped": n })).into_response()
+        }
+        Err(e) => error(e),
+    }
+}

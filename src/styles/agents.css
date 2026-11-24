@@ -137,3 +137,15 @@
 .plan-log-error { color: var(--err, #d4493b); }
 .plan-step-actions { display: flex; align-items: center; gap: 8px; }
 @media (prefers-reduced-motion: reduce) { .plan-spin, .plans-live-dot { animation: none; } }
+
+/* #90: approvals inside the conversation, and steering a running plan. */
+.chat-approvals { display: grid; gap: 8px; width: min(100%, 760px); margin: 0 auto 10px; padding: 0 16px; box-sizing: border-box; }
+.chat-approval { display: grid; gap: 8px; padding: 12px 14px; border: 1px solid var(--accent-hi); border-radius: 12px; background: var(--panel); }
+.chat-approval-head { display: flex; align-items: center; gap: 10px; }
+.chat-approval-icon { display: grid; place-items: center; width: 28px; height: 28px; border-radius: 8px; background: var(--panel-2); color: var(--accent-hi); flex: none; }
+.chat-approval-title { font-size: 13.5px; }
+.chat-approval-action { display: block; padding: 8px 10px; border-radius: 8px; background: var(--panel-2); font-size: 12.5px; white-space: pre-wrap; word-break: break-word; }
+.chat-approval-foot { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.plan-steer { display: flex; gap: 8px; padding: 8px 12px 12px; border-top: 1px solid var(--line); }
+.plan-steer .input { flex: 1; min-width: 0; font-size: 13px; }
+.plan-reassign { font-size: 12px; padding: 3px 6px; height: auto; }
