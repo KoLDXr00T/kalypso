@@ -54,6 +54,14 @@ pub struct Task {
     /// Over every attempt, including the one running now.
     pub seconds: u32,
     pub cost_usd: f64,
+    /// The plan it belongs to ("" for tasks made on the Board).
+    pub plan_id: String,
+    /// Tasks that must be done before this one starts.
+    pub depends_on: Vec<String>,
+    /// "user" (made on the Board, reviewed by a person) or "kalypso" (delegated; done when answered).
+    pub created_by: String,
+    /// Attempts a failure may use before it stays failed.
+    pub max_attempts: u32,
     /// The run and transcript line that handed it over; the answer comes after them.
     #[serde(skip)]
     #[ts(skip)]
@@ -100,7 +108,7 @@ const SELECT: &str = "SELECT t.id, t.ns, t.agent_id, t.title, t.description, t.p
        t.spent_micros + CASE WHEN t.status = 'running' AND t.started_at IS NOT NULL
          THEN COALESCE((SELECT SUM(u.cost_micros) FROM usage_events u JOIN gateway_keys k ON k.id = u.key_id
                         WHERE k.sandbox_id = a.sandbox_id AND u.ts >= t.started_at), 0) ELSE 0 END,
-       t.run_id, t.input_event
+       t.run_id, t.input_event, t.plan_id, t.depends_on, t.created_by, t.max_attempts
   FROM tasks t JOIN agents a ON a.id = t.agent_id";
 
 fn row(r: &rusqlite::Row) -> rusqlite::Result<Task> {
@@ -123,6 +131,10 @@ fn row(r: &rusqlite::Row) -> rusqlite::Result<Task> {
         cost_usd: r.get::<_, i64>(15)? as f64 / 1_000_000.0,
         run_id: r.get(16)?,
         input_event: r.get(17)?,
+        plan_id: r.get(18)?,
+        depends_on: r.get::<_, String>(19)?.split(',').filter(|s| !s.is_empty()).map(str::to_string).collect(),
+        created_by: r.get(20)?,
+        max_attempts: r.get::<_, i64>(21)?.max(1) as u32,
     })
 }
 
@@ -217,6 +229,128 @@ pub fn delete(db: &Db, ns: &str, id: &str) -> Result<()> {
     get(db, ns, id)?;
     db.with(|c| Ok(c.execute("DELETE FROM tasks WHERE ns = ?1 AND id = ?2", [ns, id])?))?;
     Ok(())
+}
+
+// ---------- kalypso's plans (#89) ----------
+
+/// A delegated piece of work gets this many attempts: the first, and one automatic retry.
+pub const DELEGATED_ATTEMPTS: u32 = 2;
+/// Most tasks one plan may hold.
+const MAX_PLAN_TASKS: usize = 12;
+
+#[derive(Debug, Clone, Serialize, TS)]
+#[ts(export)]
+pub struct Plan {
+    pub id: String,
+    pub ns: String,
+    pub title: String,
+    pub created_at: String,
+    /// In the order they were created.
+    pub tasks: Vec<Task>,
+}
+
+pub fn create_plan(db: &Db, ns: &str, title: &str) -> Result<Plan> {
+    let title = title.trim();
+    if title.is_empty() || title.chars().count() > MAX_TITLE {
+        return Err(KalypsoError::Invalid(format!("give the plan a title under {MAX_TITLE} characters")));
+    }
+    let id = new_id("plan");
+    db.with(|c| Ok(c.execute("INSERT INTO task_plans (id, ns, title) VALUES (?1, ?2, ?3)", (&id, ns, title))?))?;
+    plan(db, ns, &id)
+}
+
+pub fn plan(db: &Db, ns: &str, id: &str) -> Result<Plan> {
+    let (title, created_at): (String, String) = db
+        .with(|c| {
+            Ok(c.query_row("SELECT title, created_at FROM task_plans WHERE ns = ?1 AND id = ?2", [ns, id], |r| Ok((r.get(0)?, r.get(1)?)))
+                .optional()?)
+        })?
+        .ok_or_else(|| KalypsoError::NotFound(format!("plan {id}")))?;
+    let tasks = db.with(|c| {
+        let mut st = c.prepare(&format!("{SELECT} WHERE t.ns = ?1 AND t.plan_id = ?2 ORDER BY t.created_at, t.rowid"))?;
+        let rows = st.query_map([ns, id], row)?.collect::<rusqlite::Result<Vec<_>>>()?;
+        Ok(rows)
+    })?;
+    Ok(Plan { id: id.to_string(), ns: ns.to_string(), title, created_at, tasks })
+}
+
+/// kalypso's plans made since `since` ("YYYY-MM-DD HH:MM:SS", UTC), newest last.
+pub fn plans_since(db: &Db, ns: &str, since: &str) -> Result<Vec<Plan>> {
+    let ids: Vec<String> = db.with(|c| {
+        let mut st = c.prepare("SELECT id FROM task_plans WHERE ns = ?1 AND created_at >= ?2 ORDER BY created_at, rowid")?;
+        let rows = st.query_map([ns, since], |r| r.get(0))?.collect::<rusqlite::Result<Vec<_>>>()?;
+        Ok(rows)
+    })?;
+    ids.iter().map(|id| plan(db, ns, id)).collect()
+}
+
+/// A piece of delegated work: done when the agent answers, retried once on failure, and
+/// started only after `after` are done.
+pub fn create_delegated(db: &Db, ns: &str, plan_id: &str, agent_id: &str, title: &str, brief: &str, after: &[String]) -> Result<Task> {
+    worker(db, ns, agent_id)?;
+    check_text(title, brief)?;
+    let p = plan(db, ns, plan_id)?;
+    if p.tasks.len() >= MAX_PLAN_TASKS {
+        return Err(KalypsoError::Invalid(format!("a plan can hold up to {MAX_PLAN_TASKS} tasks; start a new plan for the rest")));
+    }
+    for dep in after {
+        if !p.tasks.iter().any(|t| &t.id == dep) {
+            return Err(KalypsoError::Invalid(format!("{dep} is not a task in this plan, so nothing can wait for it")));
+        }
+    }
+    let id = new_id("task");
+    db.with(|c| {
+        c.execute(
+            "INSERT INTO tasks (id, ns, agent_id, title, description, plan_id, depends_on, created_by, max_attempts)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, 'kalypso', ?8)",
+            (&id, ns, agent_id, title.trim(), brief.trim(), plan_id, after.join(","), DELEGATED_ATTEMPTS),
+        )?;
+        Ok(())
+    })?;
+    get(db, ns, &id)
+}
+
+/// What the agent did for this task's latest attempt: the brief it got, its tool calls,
+/// what it said and how it ended. Empty until the task has been handed over.
+pub fn activity(db: &Db, ns: &str, id: &str, limit: u32) -> Result<Vec<agent::AgentEvent>> {
+    let t = get(db, ns, id)?;
+    if t.run_id.is_empty() {
+        return Ok(vec![]);
+    }
+    let mut events = agent::events(db, ns, &t.run_id, t.input_event - 1, 2000)?;
+    // Up to the end of that turn: the agent may have moved on to other work since.
+    if let Some(end) = events.iter().position(|e| e.kind == "result" || e.kind == "error") {
+        events.truncate(end + 1);
+    }
+    let skip = events.len().saturating_sub(limit as usize);
+    Ok(events.split_off(skip))
+}
+
+/// Stop waiting for a task. A running one ends with its agent's current turn ignored.
+pub fn cancel(db: &Db, ns: &str, id: &str, by: &str) -> Result<Task> {
+    let t = get(db, ns, id)?;
+    if matches!(t.status.as_str(), "done" | "failed") {
+        return Ok(t);
+    }
+    finish(db, &t, "failed", &format!("cancelled by {by}"), &t.result)?;
+    get(db, ns, id)
+}
+
+/// Run a failed (or finished) task again, with a fresh allowance of attempts.
+pub fn retry(db: &Db, ns: &str, id: &str, by: &str) -> Result<Task> {
+    let t = get(db, ns, id)?;
+    if matches!(t.status.as_str(), "queued" | "running") {
+        return Ok(t);
+    }
+    db.with(|c| {
+        c.execute(
+            "UPDATE tasks SET status = 'queued', status_note = ?3, finished_at = NULL, max_attempts = attempts + ?4
+             WHERE ns = ?1 AND id = ?2",
+            (ns, id, format!("retry asked by {by}"), t.max_attempts.max(1)),
+        )?;
+        Ok(())
+    })?;
+    get(db, ns, id)
 }
 
 /// Moved by hand on the board. Only the Board starts tasks, so nothing moves into running;
@@ -318,6 +452,29 @@ fn finish(db: &Db, t: &Task, status: &str, note: &str, result: &str) -> Result<(
     })
 }
 
+/// Record how an attempt ended (see [`settle`]); returns where the task landed.
+fn land(db: &Db, t: &Task, status: &'static str, note: String, said: &str) -> Result<&'static str> {
+    let (status, note) = settle(t, status, note);
+    if status == "queued" {
+        requeue(db, t, &note, said)?;
+    } else {
+        finish(db, t, status, &note, said)?;
+    }
+    Ok(status)
+}
+
+/// An attempt failed with attempts left: back to the queue, keeping why.
+fn requeue(db: &Db, t: &Task, note: &str, result: &str) -> Result<()> {
+    close_attempt(db, t)?;
+    db.with(|c| {
+        c.execute(
+            "UPDATE tasks SET status = 'queued', status_note = ?2, result = ?3, finished_at = NULL WHERE id = ?1",
+            (&t.id, note, clip(result, MAX_RESULT)),
+        )?;
+        Ok(())
+    })
+}
+
 fn clip(s: &str, max: usize) -> String {
     if s.len() <= max {
         return s.to_string();
@@ -355,7 +512,8 @@ enum Step {
 }
 
 fn next_step(db: &Db, a: &AgentRecord, live: bool) -> Result<Step> {
-    let tasks: Vec<Task> = list(db, &a.ns)?.into_iter().filter(|t| t.agent_id == a.id).collect();
+    let all = list(db, &a.ns)?;
+    let tasks: Vec<Task> = all.iter().filter(|t| t.agent_id == a.id).cloned().collect();
 
     if let Some(t) = tasks.iter().find(|t| t.status == "running") {
         let events =
@@ -381,13 +539,35 @@ fn next_step(db: &Db, a: &AgentRecord, live: bool) -> Result<Step> {
         return Ok(Step::Nothing);
     }
 
-    let Some(next) = tasks.into_iter().find(|t| t.status == "queued") else { return Ok(Step::Nothing) };
-    Ok(match a.status.as_str() {
-        "paused" => Step::Nothing,
-        "stopped" | "failed" if !live => Step::Start(next),
-        "running" if live && !agent::busy(db, a) => Step::Hand(next),
-        _ => Step::Nothing,
-    })
+    // The next queued task whose dependencies are done. One whose dependency failed is skipped.
+    for t in tasks.iter().filter(|t| t.status == "queued") {
+        let deps: Vec<&Task> = t.depends_on.iter().filter_map(|d| all.iter().find(|x| &x.id == d)).collect();
+        if let Some(bad) = deps.iter().find(|d| d.status == "failed") {
+            return Ok(Step::Finish(t.clone(), "failed", format!("skipped: \"{}\" didn't finish", bad.title), String::new()));
+        }
+        if deps.iter().any(|d| d.status != "done") {
+            continue;
+        }
+        return Ok(match a.status.as_str() {
+            "paused" => Step::Nothing,
+            "stopped" | "failed" if !live => Step::Start(t.clone()),
+            "running" if live && !agent::busy(db, a) => Step::Hand(t.clone()),
+            _ => Step::Nothing,
+        });
+    }
+    Ok(Step::Nothing)
+}
+
+/// How a finished attempt lands: kalypso's tasks skip review (kalypso merges the results), and
+/// a failure with attempts left goes back in the queue with the reason.
+fn settle(t: &Task, status: &'static str, note: String) -> (&'static str, String) {
+    if status == "review" && t.created_by == "kalypso" {
+        return ("done", note);
+    }
+    if status == "failed" && t.status == "running" && t.attempts < t.max_attempts {
+        return ("queued", format!("retrying after: {note}"));
+    }
+    (status, note)
 }
 
 /// Moves tasks along as agents work, and tells the UI when the board changed.
@@ -396,11 +576,35 @@ pub struct Board {
     sup: Arc<Supervisor>,
     changes: tokio::sync::broadcast::Sender<String>,
     lock: tokio::sync::Mutex<()>,
+    /// Set when a task ended, so tasks waiting on it (for other agents) get a look.
+    finished: std::sync::atomic::AtomicBool,
 }
 
 impl Board {
     pub fn new(db: Arc<Db>, sup: Arc<Supervisor>) -> Arc<Self> {
-        Arc::new(Self { db, sup, changes: tokio::sync::broadcast::channel(64).0, lock: Default::default() })
+        Arc::new(Self { db, sup, changes: tokio::sync::broadcast::channel(64).0, lock: Default::default(), finished: Default::default() })
+    }
+
+    /// Every agent in `ns` with queued work: a dependency may have just been met.
+    pub async fn pump_waiting(&self, ns: &str) {
+        let Ok(all) = list(&self.db, ns) else { return };
+        let mut agents: Vec<String> = all.iter().filter(|t| t.status == "queued").map(|t| t.agent_id.clone()).collect();
+        agents.dedup();
+        agents.sort();
+        agents.dedup();
+        for id in agents {
+            self.pump(ns, &id).await;
+        }
+    }
+
+    /// After a pump: if a task ended, give the tasks that may have been waiting on it a look.
+    async fn follow_up(&self, ns: &str) {
+        for _ in 0..4 {
+            if !self.finished.swap(false, std::sync::atomic::Ordering::Relaxed) {
+                return;
+            }
+            self.pump_waiting(ns).await;
+        }
     }
 
     /// Namespaces whose board changed.
@@ -423,6 +627,7 @@ impl Board {
                         let ends_turn = u.event.as_ref().is_some_and(|e| e.kind == "result" || e.kind == "error");
                         if u.status.is_some() || ends_turn {
                             me.pump(&u.ns, &u.agent_id).await;
+                            me.follow_up(&u.ns).await;
                         }
                     }
                     Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => continue,
@@ -458,10 +663,11 @@ impl Board {
         match step {
             Step::Nothing => true,
             Step::Finish(t, status, note, said) => {
-                if let Err(e) = finish(&self.db, &t, status, &note, &said) {
+                if let Err(e) = land(&self.db, &t, status, note, &said) {
                     tracing::error!(error = %e, task = %t.id, "could not finish task");
                     return true;
                 }
+                self.finished.store(true, std::sync::atomic::Ordering::Relaxed);
                 self.changed(ns);
                 false
             }
@@ -694,5 +900,127 @@ mod tests {
         // Deleting its agent deletes it.
         agent::delete(&db, "work", &a.id).unwrap();
         assert!(list(&db, "work").unwrap().is_empty());
+    }
+
+    // ---------- kalypso's plans (#89) ----------
+
+    /// The agent answers its current task; the Board records how it landed.
+    fn answer(db: &Db, a: &AgentRecord, run: &str, kind: &str, text: &str) -> &'static str {
+        agent::add_event(db, run, "text", text).unwrap();
+        agent::add_event(db, run, kind, text).unwrap();
+        let Step::Finish(t, to, note, said) = next_step(db, a, true).unwrap() else { panic!("expected a finish") };
+        land(db, &t, to, note, &said).unwrap()
+    }
+
+    #[test]
+    fn two_independent_steps_go_to_two_agents_at_once_and_end_done() {
+        let db = db();
+        let api = status(&db, &worker_agent(&db, "api"), "running", "");
+        let docs = status(&db, &worker_agent(&db, "docs"), "running", "");
+        let p = create_plan(&db, "work", "Add rate limiting and update the docs").unwrap();
+        let t1 = create_delegated(&db, "work", &p.id, &api.id, "Add rate limiting", "Limit /login to 5 a minute", &[]).unwrap();
+        let t2 = create_delegated(&db, "work", &p.id, &docs.id, "Document the limit", "Say what the limit is", &[]).unwrap();
+        assert_eq!((t1.created_by.as_str(), t1.max_attempts), ("kalypso", DELEGATED_ATTEMPTS));
+        assert!(t2.depends_on.is_empty(), "independent steps wait for nothing");
+
+        // Both start straight away, each on its own agent.
+        let Step::Hand(h1) = next_step(&db, &api, true).unwrap() else { panic!("api should get its step") };
+        let Step::Hand(h2) = next_step(&db, &docs, true).unwrap() else { panic!("docs should get its step") };
+        let (r1, r2) = (hand(&db, &api, &h1), hand(&db, &docs, &h2));
+
+        // Answers make them done, not "review": kalypso merges the results.
+        assert_eq!(answer(&db, &api, &r1, "result", "Added a limiter"), "done");
+        assert_eq!(answer(&db, &docs, &r2, "result", "Updated README"), "done");
+        let p = plan(&db, "work", &p.id).unwrap();
+        assert!(p.tasks.iter().all(|t| t.status == "done"));
+        assert!(p.tasks[0].result.contains("Added a limiter"));
+
+        // What each agent did is there to read for its task.
+        let log = activity(&db, "work", &t1.id, 50).unwrap();
+        assert_eq!(log.first().map(|e| e.kind.as_str()), Some("input"));
+        assert_eq!(log.last().map(|e| e.kind.as_str()), Some("result"));
+    }
+
+    #[test]
+    fn a_step_waits_for_the_one_it_depends_on() {
+        let db = db();
+        let api = status(&db, &worker_agent(&db, "api"), "running", "");
+        let docs = status(&db, &worker_agent(&db, "docs"), "running", "");
+        let p = create_plan(&db, "work", "Ship the limiter").unwrap();
+        let first = create_delegated(&db, "work", &p.id, &api.id, "Add rate limiting", "", &[]).unwrap();
+        let second = create_delegated(&db, "work", &p.id, &docs.id, "Document it", "", std::slice::from_ref(&first.id)).unwrap();
+        assert_eq!(second.depends_on, vec![first.id.clone()]);
+
+        // docs is free, but its step waits.
+        assert_eq!(next_step(&db, &docs, true).unwrap(), Step::Nothing);
+        let Step::Hand(h) = next_step(&db, &api, true).unwrap() else { panic!() };
+        let run = hand(&db, &api, &h);
+        assert_eq!(next_step(&db, &docs, true).unwrap(), Step::Nothing, "still running");
+        answer(&db, &api, &run, "result", "Done");
+
+        // Now it can start.
+        let Step::Hand(h2) = next_step(&db, &docs, true).unwrap() else { panic!("the dependent step should start") };
+        assert_eq!(h2.id, second.id);
+    }
+
+    #[test]
+    fn a_failed_step_is_retried_once_then_reported_and_its_dependents_skipped() {
+        let db = db();
+        let api = status(&db, &worker_agent(&db, "api"), "running", "");
+        let docs = status(&db, &worker_agent(&db, "docs"), "running", "");
+        let p = create_plan(&db, "work", "Ship the limiter").unwrap();
+        let first = create_delegated(&db, "work", &p.id, &api.id, "Add rate limiting", "", &[]).unwrap();
+        let second = create_delegated(&db, "work", &p.id, &docs.id, "Document it", "", std::slice::from_ref(&first.id)).unwrap();
+
+        // First attempt fails: back in the queue, with the reason.
+        let Step::Hand(h) = next_step(&db, &api, true).unwrap() else { panic!() };
+        let run = hand(&db, &api, &h);
+        assert_eq!(answer(&db, &api, &run, "error", "tests don't compile"), "queued");
+        let again = get(&db, "work", &first.id).unwrap();
+        assert!(again.status_note.contains("retrying after: tests don't compile"), "{}", again.status_note);
+
+        // Second attempt fails too: it stays failed.
+        let Step::Hand(h) = next_step(&db, &api, true).unwrap() else { panic!("the retry should be handed over") };
+        let run = hand(&db, &api, &h);
+        assert_eq!(answer(&db, &api, &run, "error", "still broken"), "failed");
+        assert_eq!(get(&db, "work", &first.id).unwrap().attempts, 2);
+
+        // The step that waited on it is skipped, saying why.
+        let Step::Finish(t, to, note, said) = next_step(&db, &docs, true).unwrap() else { panic!("expected a skip") };
+        assert_eq!(land(&db, &t, to, note, &said).unwrap(), "failed");
+        assert!(get(&db, "work", &second.id).unwrap().status_note.contains("Add rate limiting"));
+
+        // Retry gives it a fresh attempt; cancel stops waiting.
+        assert_eq!(retry(&db, "work", &first.id, "kalypso").unwrap().status, "queued");
+        let c = cancel(&db, "work", &first.id, "kalypso").unwrap();
+        assert_eq!((c.status.as_str(), c.status_note.as_str()), ("failed", "cancelled by kalypso"));
+    }
+
+    #[test]
+    fn board_tasks_made_by_people_still_go_to_review() {
+        let db = db();
+        let a = status(&db, &worker_agent(&db, "coder"), "running", "");
+        let t = task(&db, &a.id, "Fix it", "normal");
+        let run = hand(&db, &a, &t);
+        assert_eq!(answer(&db, &a, &run, "result", "Fixed"), "review");
+        // And a person's task isn't retried automatically.
+        let t2 = task(&db, &a.id, "Break it", "normal");
+        let run2 = hand(&db, &a, &t2);
+        assert_eq!(answer(&db, &a, &run2, "error", "nope"), "failed");
+    }
+
+    #[test]
+    fn plans_check_their_steps() {
+        let db = db();
+        let a = worker_agent(&db, "api");
+        assert!(create_plan(&db, "work", " ").is_err());
+        let p = create_plan(&db, "work", "A plan").unwrap();
+        let other = create_plan(&db, "work", "Another").unwrap();
+        let t = create_delegated(&db, "work", &other.id, &a.id, "Elsewhere", "", &[]).unwrap();
+        // A dependency must be a step of the same plan.
+        let err = create_delegated(&db, "work", &p.id, &a.id, "Step", "", std::slice::from_ref(&t.id)).unwrap_err();
+        assert!(err.to_string().contains("not a task in this plan"), "{err}");
+        assert!(create_delegated(&db, "work", "plan-nope", &a.id, "Step", "", &[]).is_err());
+        assert_eq!(plans_since(&db, "work", "2000-01-01 00:00:00").unwrap().len(), 2);
     }
 }

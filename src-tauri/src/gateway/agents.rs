@@ -31,11 +31,11 @@ use crate::error::KalypsoError;
 const MAX_WAIT: u64 = 1800;
 const MAX_TEXT: usize = 6000;
 
-fn fail(status: StatusCode, msg: impl std::fmt::Display) -> Response {
+pub(super) fn fail(status: StatusCode, msg: impl std::fmt::Display) -> Response {
     (status, Json(json!({ "error": msg.to_string() }))).into_response()
 }
 
-fn error(e: KalypsoError) -> Response {
+pub(super) fn error(e: KalypsoError) -> Response {
     let status = match &e {
         KalypsoError::NotFound(_) => StatusCode::NOT_FOUND,
         KalypsoError::Invalid(_) => StatusCode::BAD_REQUEST,
@@ -47,7 +47,7 @@ fn error(e: KalypsoError) -> Response {
 
 /// Who is asking: the master agent behind the request's gateway key, and the supervisor.
 #[allow(clippy::result_large_err)]
-fn caller(gw: &Gateway, headers: &HeaderMap) -> Result<(AgentRecord, Arc<Supervisor>), Response> {
+pub(super) fn caller(gw: &Gateway, headers: &HeaderMap) -> Result<(AgentRecord, Arc<Supervisor>), Response> {
     let Some(tok) = token(headers) else { return Err(fail(StatusCode::UNAUTHORIZED, "missing KALYPSO gateway key")) };
     let (key_id, ns, _) = match resolve(&gw.db, tok) {
         Ok(Some(k)) => k,
@@ -179,7 +179,7 @@ pub async fn create(State(gw): State<Arc<Gateway>>, headers: HeaderMap, Json(req
 }
 
 /// `limit` and `wait` from the query string.
-fn param(query: Option<&str>, key: &str) -> Option<u64> {
+pub(super) fn param(query: Option<&str>, key: &str) -> Option<u64> {
     query?.split('&').find_map(|kv| kv.strip_prefix(key)?.strip_prefix('=')?.parse().ok())
 }
 

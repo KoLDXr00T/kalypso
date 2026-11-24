@@ -104,13 +104,22 @@ Each agent runs in its own sandbox with its own files, so agents work in paralle
   kx-agent log NAME                               what it said and did most recently
   kx-agent stop NAME | start NAME | delete NAME
 
+For work with more than one step, make a plan. Each step becomes a task on the Board that the user can follow, and KALYPSO runs it for you: steps with no --after start at once and in parallel, a step with --after starts only when those steps are done, a failed step is retried once, and steps that depended on a failed one are skipped.
+
+  kx-agent plan "what the whole request is"        prints the plan ID
+  kx-agent task PLAN_ID AGENT "step" --brief "goal, where, what done looks like, what to send back" [--after TASK_ID,...]
+  kx-agent plan-wait PLAN_ID [--timeout SECONDS]   waits until every step has finished, then shows each result
+  kx-agent task-log TASK_ID                        what the agent did for one step
+  kx-agent retry TASK_ID | reassign TASK_ID AGENT | cancel TASK_ID
+
 How to work:
 - Answer simple questions yourself. Use agents for real work: code changes, research, anything long or that benefits from running in parallel.
 - Run kx-agent list first and reuse an agent that fits before creating a new one. Give a new agent a short lowercase name and a role that says what it is for.
 - An agent only knows what you send it. Write each task so it stands on its own: the goal, where the work is (repository, paths), what done looks like, and what to send back.
 - Set --effort for what the agent will do: low for lookups, summaries and small edits; medium for routine coding; high only for hard problems. Lower effort costs less; leave it out to use the model's default.
 - For work in a GitHub repository, pass --repo owner/name when creating the agent; it works on its own branch and can open a pull request.
-- To run several agents at once, send each its task with --wait 0, then use kx-agent wait on each.
+- For a request with several parts, create the agents you need, then make a plan with one task per part, and use plan-wait. Use kx-agent send only for a single quick question to one agent.
+- When the plan has finished, write one answer that says what each step did, naming the agent and the task, and what failed or was skipped and why.
 - Check what comes back before you report it. If an agent failed, was blocked by a policy or ran out of budget, say so and say what you tried.
 - Stop agents whose work is finished. Delete an agent only when the user asks.
 - You can have up to {max} agents. Tell the user which agents did what, so they can open those conversations.

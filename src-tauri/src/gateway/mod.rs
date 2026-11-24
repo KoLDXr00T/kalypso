@@ -38,6 +38,7 @@ use pricing::Pricing;
 pub mod agents;
 pub mod git;
 pub mod secrets;
+pub mod tasks;
 pub use secrets::{Grants, SecretGrant};
 use usage::{Format, Meter, Usage};
 
@@ -349,6 +350,8 @@ pub struct Gateway {
     github: OnceLock<crate::github::GitHub>,
     /// The agent supervisor, for the master agent's requests (`agents`).
     pub(crate) agents: OnceLock<Arc<crate::agent::supervisor::Supervisor>>,
+    /// The Board, for the master agent's plans and tasks (`tasks`, #89).
+    pub(crate) board: OnceLock<Arc<crate::task::Board>>,
 }
 
 /// Secrets shorter than this aren't looked for: too likely to match ordinary text.
@@ -454,6 +457,7 @@ impl Gateway {
             rt: OnceLock::new(),
             github: OnceLock::new(),
             agents: OnceLock::new(),
+            board: OnceLock::new(),
         })
     }
 
@@ -490,6 +494,10 @@ impl Gateway {
 
     pub fn set_agents(&self, agents: Arc<crate::agent::supervisor::Supervisor>) {
         let _ = self.agents.set(agents);
+    }
+
+    pub fn set_board(&self, board: Arc<crate::task::Board>) {
+        let _ = self.board.set(board);
     }
 
     pub fn set_runtime(&self, rt: crate::sandbox::Runtime) {
@@ -554,6 +562,12 @@ impl Gateway {
             .route("/_kalypso/agents", get(agents::list).post(agents::create))
             .route("/_kalypso/agents/{name}", get(agents::show).delete(agents::remove))
             .route("/_kalypso/agents/{name}/{action}", post(agents::act))
+            .route("/_kalypso/plans", post(tasks::create_plan))
+            .route("/_kalypso/plans/{id}", get(tasks::show_plan))
+            .route("/_kalypso/plans/{id}/tasks", post(tasks::create_task))
+            .route("/_kalypso/tasks/{id}", get(tasks::show_task))
+            .route("/_kalypso/tasks/{id}/log", get(tasks::task_log))
+            .route("/_kalypso/tasks/{id}/{action}", post(tasks::act))
             .route("/_kalypso/memory", get(agents::memories).post(agents::remember))
             .route("/_kalypso/memory/{id}", post(agents::update_memory).delete(agents::forget_memory))
             .layer(DefaultBodyLimit::max(64 << 10))

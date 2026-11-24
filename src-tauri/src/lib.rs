@@ -140,6 +140,10 @@ pub fn register<R: tauri::Runtime>(builder: tauri::Builder<R>) -> tauri::Builder
         ipc::mcp_save,
         ipc::mcp_delete,
         ipc::task_list,
+        ipc::plan_list,
+        ipc::task_activity,
+        ipc::task_retry,
+        ipc::task_cancel,
         ipc::task_create,
         ipc::task_update,
         ipc::task_move,
@@ -260,6 +264,7 @@ pub fn run() {
         events::spawn_task_events(app.handle().clone(), board.subscribe());
         // The master agent manages the others through the gateway.
         gw.set_agents(agents.clone());
+        gw.set_board(board.clone());
         events::spawn_agent_events(app.handle().clone(), agents.clone(), gw.subscribe_blocks());
         // GitHub accounts (#100): checked as KALYPSO starts, then hourly, so a revoked token
         // shows "Reconnect" and expiring ones are refreshed before they lapse.

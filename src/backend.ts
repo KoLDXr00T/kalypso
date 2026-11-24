@@ -36,6 +36,7 @@ import type { McpInput } from "./bindings/McpInput";
 import type { ModelProvider } from "./bindings/ModelProvider";
 import type { ProviderInput } from "./bindings/ProviderInput";
 import type { Task as TaskRecord } from "./bindings/Task";
+import type { Plan } from "./bindings/Plan";
 import type { NewTask } from "./bindings/NewTask";
 import type { TaskPatch } from "./bindings/TaskPatch";
 import type { PromptInput } from "./bindings/PromptInput";
@@ -134,6 +135,10 @@ export const api = {
   skillAssign: (ns: string, id: string, agentId: string, on: boolean) => invoke<Skill>("skill_assign", { ns, id, agentId, on }),
   promptAssign: (ns: string, id: string, agentId: string, on: boolean) => invoke<void>("prompt_assign", { ns, id, agentId, on }),
   taskList: (ns: string) => invoke<TaskRecord[]>("task_list", { ns }),
+  planList: (ns: string, since: string, until: string) => invoke<Plan[]>("plan_list", { ns, since, until }),
+  taskActivity: (ns: string, id: string) => invoke<AgentEvent[]>("task_activity", { ns, id }),
+  taskRetry: (ns: string, id: string) => invoke<TaskRecord>("task_retry", { ns, id }),
+  taskCancel: (ns: string, id: string) => invoke<TaskRecord>("task_cancel", { ns, id }),
   taskCreate: (ns: string, task: NewTask) => invoke<TaskRecord>("task_create", { ns, task }),
   taskUpdate: (ns: string, id: string, patch: TaskPatch) => invoke<TaskRecord>("task_update", { ns, id, patch }),
   taskMove: (ns: string, id: string, status: string) => invoke<TaskRecord>("task_move", { ns, id, status }),

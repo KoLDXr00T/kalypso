@@ -8,6 +8,7 @@ import { Orb } from "../components/Orb";
 import { Pecten } from "../components/Pecten";
 import { Logo } from "../components/Logo";
 import { ChatSettingsModal } from "../components/ChatSettings";
+import { PlanCards } from "../components/PlanCards";
 import { CLAUDE_MODELS, ConnectProvider, modelLabel, providerModels, useModelChoices, useProviders } from "../components/Providers";
 import type { ModelProvider } from "../bindings/ModelProvider";
 import { useNamespaced, useStore, useToast } from "../store";
@@ -132,6 +133,7 @@ export function Chat() {
           toLatest={() => setOpen(chats.length - 1)}
           send={convo.send}
           hasKey={!live || (master ? connected.some((p) => p.id === providerOf(master.model)) : connected.length > 0)}
+          plans={<PlanCards ns={state.ns} since={chats[open]?.since ?? ""} until={chats[open + 1]?.since ?? ""} agents={team} />}
         />
       )}
       <aside className="chat-side" aria-label="Chats and agents">
@@ -175,10 +177,12 @@ interface MasterProps {
   toLatest: () => void;
   send: (text: string) => Promise<void>;
   hasKey: boolean;
+  /** kalypso's plans for this chat (#89), shown above the message box. */
+  plans: React.ReactNode;
 }
 
 /** The conversation with kalypso: a start screen for a new chat, the thread after. */
-function MasterThread({ master, events, runs, loading, past, toLatest, send: sampleSend, hasKey }: MasterProps) {
+function MasterThread({ master, events, runs, loading, past, toLatest, send: sampleSend, hasKey, plans }: MasterProps) {
   const { state, dispatch } = useStore();
   const toast = useToast();
   const live = isLive();
@@ -307,6 +311,7 @@ function MasterThread({ master, events, runs, loading, past, toLatest, send: sam
     <section className="chat-main" aria-label="Conversation with kalypso">
       {head}
       <Conversation events={events} runs={runs} loading={loading} working={working} pending={pending} onRetry={past ? undefined : retry} who={{ name: "kalypso", mark: <Logo size={26} fine /> }} />
+      {plans}
       {past ? (
         <div className="cv-composer blocked"><div className="cv-composer-foot"><span className="cv-composer-hint">This is an earlier chat. <button className="link" onClick={toLatest}>Go to the current one</button> to keep talking.</span></div></div>
       ) : (

@@ -715,6 +715,64 @@ async fn only_the_master_agent_manages_agents() {
     assert_eq!(r.status(), 200);
     let audit = db.audit_list(Some("work"), Some("master.agent"), 10).unwrap();
     assert!(audit.iter().any(|a| a.actor == "kalypso" && a.action == "master.agent.stop" && a.target == "scout"));
+
+    // ---------- Plans (#89): the same master-only rule ----------
+    let rt = crate::sandbox::Runtime::with(vec![]);
+    let sup = crate::agent::supervisor::Supervisor::new(db.clone(), vault.clone(), rt);
+    gw.set_board(crate::task::Board::new(db.clone(), sup));
+    let base = url.trim_end_matches("/agents").to_string();
+    let r = http.post(format!("{base}/plans")).bearer_auth(&worker_key).json(&serde_json::json!({ "title": "x" })).send().await.unwrap();
+    assert_eq!(r.status(), 403, "a worker can't make plans");
+
+    let plan: serde_json::Value = http
+        .post(format!("{base}/plans"))
+        .bearer_auth(&master_key)
+        .json(&serde_json::json!({ "title": "Add rate limiting and update the docs" }))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    let pid = plan["id"].as_str().unwrap().to_string();
+    let add = |body: serde_json::Value| http.post(format!("{base}/plans/{pid}/tasks")).bearer_auth(&master_key).json(&body).send();
+    let first: serde_json::Value = add(serde_json::json!({ "agent": "scout", "title": "Add rate limiting", "brief": "Limit /login" }))
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!((first["agent"].as_str(), first["title"].as_str()), (Some("scout"), Some("Add rate limiting")));
+    let tid = first["id"].as_str().unwrap().to_string();
+    let second = add(serde_json::json!({ "agent": "scout", "title": "Document it", "after": [tid] })).await.unwrap();
+    assert_eq!(second.status(), 200);
+    // Not an agent, itself, or a dependency outside the plan.
+    assert_eq!(add(serde_json::json!({ "agent": "ghost", "title": "x" })).await.unwrap().status(), 404);
+    assert_eq!(add(serde_json::json!({ "agent": "kalypso", "title": "x" })).await.unwrap().status(), 404);
+    assert_eq!(add(serde_json::json!({ "agent": "scout", "title": "x", "after": ["task-nope"] })).await.unwrap().status(), 400);
+
+    let shown: serde_json::Value =
+        http.get(format!("{base}/plans/{pid}")).bearer_auth(&master_key).send().await.unwrap().json().await.unwrap();
+    assert_eq!(shown["tasks"].as_array().unwrap().len(), 2);
+    assert_eq!(shown["tasks"][1]["after"][0].as_str(), Some(first["id"].as_str().unwrap()));
+    let r = http.post(format!("{base}/tasks/{tid}/cancel")).bearer_auth(&master_key).json(&serde_json::json!({})).send().await.unwrap();
+    assert_eq!(r.status(), 200);
+    // A task a person made on the Board is theirs.
+    let mine = crate::task::create(
+        &db,
+        "work",
+        crate::task::NewTask { agent_id: first_agent_id(&db), title: "Mine".into(), description: None, priority: None },
+    )
+    .unwrap();
+    let r =
+        http.post(format!("{base}/tasks/{}/cancel", mine.id)).bearer_auth(&master_key).json(&serde_json::json!({})).send().await.unwrap();
+    assert_eq!(r.status(), 403);
+    let audit = db.audit_list(Some("work"), Some("master.task"), 10).unwrap();
+    assert!(audit.iter().any(|a| a.action == "master.task.create" && a.target == "Add rate limiting"));
+}
+
+fn first_agent_id(db: &Db) -> String {
+    crate::agent::list(db, "work").unwrap().into_iter().find(|a| a.name == "scout").unwrap().id
 }
 
 #[test]

@@ -27,7 +27,16 @@ const USAGE = `usage:
   kx-agent remember "a lasting fact"            save to your memory (if the user allows it)
   kx-agent update-memory ID "corrected fact"    change one
   kx-agent forget ID                            remove one
-  kx-agent memories                             what you remember, with IDs`;
+  kx-agent memories                             what you remember, with IDs
+
+plans (work the user can follow on the Board):
+  kx-agent plan "what the whole request is"     start a plan; prints its ID
+  kx-agent task PLAN_ID AGENT "step" --brief "what done looks like" [--after TASK_ID,...]
+                                                one step for one agent; --after makes it wait for others
+  kx-agent plan-wait PLAN_ID [--timeout S]      wait until every step has finished, then show the results
+  kx-agent plan-show PLAN_ID                    where each step stands now
+  kx-agent task-wait TASK_ID | task-show TASK_ID | task-log TASK_ID
+  kx-agent cancel TASK_ID | retry TASK_ID | reassign TASK_ID AGENT`;
 
 function die(msg, code = 2) {
   process.stderr.write(`kx-agent: ${msg}\n`);
@@ -104,6 +113,24 @@ function report(r) {
   return out.join("\n");
 }
 
+/** One task: where it stands and, once it's finished, what the agent said. */
+function taskReport(t) {
+  const head = `${t.id}\t${t.status}\t${t.agent}\t${t.title}${t.attempts > 1 ? `\t(attempt ${t.attempts})` : ""}`;
+  const out = [head];
+  if (t.note) out.push(`  note: ${t.note}`);
+  if (t.result && t.status !== "running") out.push(`  result: ${t.result.replace(/\n/g, "\n          ")}`);
+  if (t.timed_out) out.push(`  (still ${t.status} after the wait; check again with: kx-agent task-wait ${t.id})`);
+  return out.join("\n");
+}
+
+/** A plan: each task, then how many are still open. */
+function planReport(p) {
+  const out = [`Plan ${p.id}: ${p.title}`];
+  for (const t of p.tasks) out.push(taskReport(t));
+  out.push(p.open ? `${p.open} still open${p.timed_out ? " after the wait" : ""}. Check again with: kx-agent plan-wait ${p.id}` : "All tasks have finished.");
+  return out.join("\n");
+}
+
 try {
   switch (cmd) {
     case "list": {
@@ -170,6 +197,59 @@ try {
       needName();
       await call("DELETE", `/${enc(name)}`, undefined, "/_kalypso/memory");
       process.stdout.write(`Forgot ${name}\n`);
+      break;
+    }
+    // ---------- Plans (#89): delegated work as Board tasks ----------
+    case "plan": {
+      const title = pos.join(" ").trim();
+      if (!title) die('name the plan, in quotes: kx-agent plan "Add rate limiting and update the docs"');
+      const p = await call("POST", "", { title }, "/_kalypso/plans");
+      process.stdout.write(`Plan ${p.id}: ${p.title}\nAdd its steps with: kx-agent task ${p.id} AGENT "step" --brief "what done looks like" [--after TASK_ID,...]\n`);
+      break;
+    }
+    case "task": {
+      const [plan, agent, ...words] = pos;
+      const title = words.join(" ").trim();
+      if (!plan || !agent || !title) die('usage: kx-agent task PLAN_ID AGENT "step title" --brief "what done looks like" [--after TASK_ID,...]');
+      const after = (flags.after || "").split(",").map((s) => s.trim()).filter(Boolean);
+      const t = await call("POST", `/${enc(plan)}/tasks`, { agent, title, brief: flags.brief || "", after }, "/_kalypso/plans");
+      process.stdout.write(`Task ${t.id} for ${t.agent}: ${t.title}${after.length ? ` (starts after ${after.join(", ")})` : " (starts now)"}\n`);
+      break;
+    }
+    case "plan-wait": {
+      if (!name) die("usage: kx-agent plan-wait PLAN_ID [--timeout SECONDS]");
+      const p = await call("GET", `/${enc(name)}?wait=${num(flags.timeout, 900)}`, undefined, "/_kalypso/plans");
+      process.stdout.write(planReport(p) + "\n");
+      break;
+    }
+    case "plan-show": {
+      if (!name) die("usage: kx-agent plan-show PLAN_ID");
+      process.stdout.write(planReport(await call("GET", `/${enc(name)}`, undefined, "/_kalypso/plans")) + "\n");
+      break;
+    }
+    case "task-wait":
+    case "task-show": {
+      if (!name) die(`usage: kx-agent ${cmd} TASK_ID`);
+      const q = cmd === "task-wait" ? `?wait=${num(flags.timeout, 600)}` : "";
+      process.stdout.write(taskReport(await call("GET", `/${enc(name)}${q}`, undefined, "/_kalypso/tasks")) + "\n");
+      break;
+    }
+    case "task-log": {
+      if (!name) die("usage: kx-agent task-log TASK_ID [--limit N]");
+      const events = await call("GET", `/${enc(name)}/log?limit=${num(flags.limit, 40)}`, undefined, "/_kalypso/tasks");
+      process.stdout.write((events.map((e) => `${e.kind}: ${e.text}`).join("\n") || "(not handed over yet)") + "\n");
+      break;
+    }
+    case "cancel":
+    case "retry": {
+      if (!name) die(`usage: kx-agent ${cmd} TASK_ID`);
+      process.stdout.write(taskReport(await call("POST", `/${enc(name)}/${cmd}`, {}, "/_kalypso/tasks")) + "\n");
+      break;
+    }
+    case "reassign": {
+      const agent = pos[1];
+      if (!name || !agent) die("usage: kx-agent reassign TASK_ID AGENT");
+      process.stdout.write(taskReport(await call("POST", `/${enc(name)}/reassign`, { agent }, "/_kalypso/tasks")) + "\n");
       break;
     }
     default:

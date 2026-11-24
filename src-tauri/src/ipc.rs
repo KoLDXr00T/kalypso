@@ -672,6 +672,49 @@ pub fn port_forward_close(s: State<'_, AppState>, ns: String, id: String, port: 
     Ok(s.forwards.close(&id, port))
 }
 
+// kalypso's plans (#89), shown in the Ask chat.
+
+/// kalypso's plans made between `since` and `until` (UTC "YYYY-MM-DD HH:MM:SS"; "" for open ends).
+#[tauri::command]
+pub fn plan_list(s: State<'_, AppState>, ns: String, since: String, until: String) -> Result<Vec<crate::task::Plan>> {
+    ensure_ns(&s, &ns)?;
+    let mut plans = crate::task::plans_since(&s.db, &ns, if since.is_empty() { "0000" } else { &since })?;
+    if !until.is_empty() {
+        plans.retain(|p| p.created_at < until);
+    }
+    Ok(plans)
+}
+
+/// What the agent did for one task: its brief, tool calls, what it said and how it ended.
+#[tauri::command]
+pub fn task_activity(s: State<'_, AppState>, ns: String, id: String) -> Result<Vec<crate::agent::AgentEvent>> {
+    ensure_ns(&s, &ns)?;
+    crate::task::activity(&s.db, &ns, &id, 200)
+}
+
+#[tauri::command]
+pub async fn task_retry(s: State<'_, AppState>, ns: String, id: String) -> Result<crate::task::Task> {
+    ensure_ns(&s, &ns)?;
+    let t = crate::task::retry(&s.db, &ns, &id, "you")?;
+    s.db.audit(Some(&ns), "user", "task.retry", &t.title)?;
+    after_task_change(&s, &t).await;
+    crate::task::get(&s.db, &ns, &id)
+}
+
+#[tauri::command]
+pub async fn task_cancel(s: State<'_, AppState>, ns: String, id: String) -> Result<crate::task::Task> {
+    ensure_ns(&s, &ns)?;
+    let before = crate::task::get(&s.db, &ns, &id)?;
+    let t = crate::task::cancel(&s.db, &ns, &id, "you")?;
+    if before.status == "running" {
+        let _ = s.agents.stop(&ns, &t.agent_id, "task cancelled by you").await;
+    }
+    s.db.audit(Some(&ns), "user", "task.cancel", &t.title)?;
+    s.board.changed(&ns);
+    s.board.pump_waiting(&ns).await;
+    Ok(t)
+}
+
 // The Board (#20). Every change wakes the agent the task belongs to, so queued work starts.
 
 #[tauri::command]
