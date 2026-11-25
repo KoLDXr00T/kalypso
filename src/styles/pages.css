@@ -60,3 +60,12 @@
 .grant-item { display: grid; grid-template-columns: auto auto minmax(0, 1fr); align-items: center; gap: 8px; padding: 5px 6px; border-radius: 6px; cursor: pointer; font-size: 13px; }
 .grant-item:hover { background: var(--card); }
 .grant-item input { accent-color: var(--accent); }
+
+/* Settings, Data (#130): size and backups. */
+.data-summary { display: flex; align-items: center; gap: 16px; }
+.data-summary > div { flex: 1; min-width: 0; display: grid; gap: 2px; }
+.data-size { font-size: 26px; font-weight: 600; letter-spacing: -0.02em; color: var(--text); }
+.data-pending { display: flex; align-items: center; gap: 12px; border-color: var(--accent-hi); }
+.data-backups { padding: 4px 16px; }
+.data-backup { display: flex; align-items: center; gap: 12px; padding: 10px 0; border-bottom: 1px solid var(--line); }
+.data-backup:last-child { border-bottom: 0; }

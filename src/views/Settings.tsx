@@ -4,8 +4,9 @@ import { openSetup } from "./Setup";
 import { useCallback, useEffect, useState } from "react";
 import { api, errorMessage, isLive } from "../backend";
 import type { AuditEntry } from "../bindings/AuditEntry";
-import { Check, Cpu, Palette, RefreshCw, ScrollText, SlidersHorizontal, User } from "lucide-react";
+import { Check, Cpu, Database, Palette, RefreshCw, ScrollText, SlidersHorizontal, User } from "lucide-react";
 import { ProvidersSection } from "../components/Providers";
+import { DataSettings } from "../components/DataSettings";
 import "../styles/pages.css";
 import { DEFAULT_APPEARANCE, useStore, useToast, type Action } from "../store";
 import { themePatch, themes } from "../themes";
@@ -22,6 +23,7 @@ const SECTIONS = [
   { id: "models", label: "Models", icon: Cpu },
   { id: "appearance", label: "Appearance", icon: Palette },
   { id: "audit", label: "Audit log", icon: ScrollText },
+  { id: "data", label: "Data", icon: Database },
   { id: "preferences", label: "Preferences", icon: SlidersHorizontal },
 ] as const;
 export type SectionId = (typeof SECTIONS)[number]["id"];
@@ -74,6 +76,7 @@ export function SettingsView() {
           {section === "models" && <ProvidersSection />}
           {section === "appearance" && <AppearanceSection />}
           {section === "audit" && <AuditLog />}
+          {section === "data" && <DataSettings />}
           {section === "preferences" && <Preferences />}
         </section>
       </div>

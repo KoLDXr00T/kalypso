@@ -185,6 +185,42 @@ pub fn audit_list(s: State<'_, AppState>, ns: Option<String>, action: Option<Str
     s.db.audit_list(ns.as_deref(), action.as_deref(), limit.unwrap_or(200))
 }
 
+// ---------- Data: backups, restore and retention (#130) ----------
+
+#[tauri::command]
+pub fn data_info(s: State<'_, AppState>) -> Result<crate::store::data::DataInfo> {
+    s.db.data_info()
+}
+
+#[tauri::command]
+pub fn data_backup(s: State<'_, AppState>) -> Result<crate::store::data::BackupInfo> {
+    let b = s.db.backup_now()?;
+    s.db.audit(None, "user", "data.backup", &b.name)?;
+    Ok(b)
+}
+
+#[tauri::command]
+pub fn data_restore(s: State<'_, AppState>, name: String) -> Result<()> {
+    s.db.schedule_restore(&name)?;
+    s.db.audit(None, "user", "data.restore", &name)
+}
+
+#[tauri::command]
+pub fn data_restore_cancel(s: State<'_, AppState>) -> Result<()> {
+    s.db.cancel_restore()
+}
+
+#[tauri::command]
+pub fn data_set_retention(s: State<'_, AppState>, days: u32) -> Result<()> {
+    s.db.set_retention_days(days)?;
+    s.db.audit(None, "user", "data.retention", &days.to_string())
+}
+
+#[tauri::command]
+pub fn data_prune(s: State<'_, AppState>) -> Result<crate::store::data::PruneReport> {
+    s.db.prune()
+}
+
 // ---------- Settings ----------
 
 #[tauri::command]
