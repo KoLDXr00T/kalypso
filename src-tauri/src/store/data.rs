@@ -319,14 +319,17 @@ mod tests {
 
     #[test]
     fn backs_up_before_a_migration() {
-        let (_dir, path, db) = temp_db();
-        // Roll the last migration (skills) back, so the next open has one to apply.
-        db.with(|c| {
-            c.execute_batch("DROP TABLE agent_skills; DROP TABLE skills;")?;
-            Ok(c.pragma_update(None, "user_version", (super::super::MIGRATIONS.len() - 1) as i64)?)
-        })
-        .unwrap();
-        drop(db);
+        // A database one migration behind, whatever the last migration is.
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("kalypso.db");
+        {
+            let conn = Connection::open(&path).unwrap();
+            let all = super::super::MIGRATIONS;
+            for sql in &all[..all.len() - 1] {
+                conn.execute_batch(sql).unwrap();
+            }
+            conn.pragma_update(None, "user_version", (all.len() - 1) as i64).unwrap();
+        }
         let db = Db::open(&path).unwrap();
         let want = format!("pre-v{}", super::super::MIGRATIONS.len());
         assert!(db.data_info().unwrap().backups.iter().any(|b| b.kind == want), "a copy was taken before migrating");

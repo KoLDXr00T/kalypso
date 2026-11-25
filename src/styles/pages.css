@@ -69,7 +69,6 @@
 .data-backups { padding: 4px 16px; }
 .data-backup { display: flex; align-items: center; gap: 12px; padding: 10px 0; border-bottom: 1px solid var(--line); }
 .data-backup:last-child { border-bottom: 0; }
-||||||| 2cb24d2
 
 /* Settings, Appearance: ready-made themes, each tile drawn in its own colours. */
 .preset-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(150px, 1fr)); gap: 8px; }
