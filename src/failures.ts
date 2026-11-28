@@ -15,6 +15,9 @@ export function explainFailure(text: string): Failure {
   if (has(/rate.?limit|answered 429|too many requests|kept rate limiting/i)) {
     return { title: "The model provider is rate limiting", detail, hint: "It passes on its own. Try again in a minute, slow the work down, or pick a model or plan with higher limits.", go: { label: "Open Models", settings: "models" } };
   }
+  if (has(/tool.?(calling|use|choice)[^.]*not supported|does not support tools|tools? (is|are) not supported/i)) {
+    return { title: "This model can't use tools", detail, hint: "Agents work through tools (commands, files, KALYPSO). Pick another model from the same provider in the model picker, then try again.", go: { label: "Open Models", settings: "models" } };
+  }
   if (has(/budget|cap reached|answered 402/i)) return { title: "Stopped at the budget", detail, hint: "Raise the cap or wait for the next period.", go: { label: "Open Spend", view: "budget" } };
   if (has(/refused|answered 401|answered 403|no working key|api.?key|unauthori[sz]ed/i)) {
     return { title: "The model provider refused the key", detail, hint: "Check or replace the provider's key.", go: { label: "Open Models", settings: "models" } };

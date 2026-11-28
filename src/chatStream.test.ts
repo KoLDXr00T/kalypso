@@ -70,3 +70,11 @@ describe("context attached to a message", () => {
   });
 });
 
+
+describe("models an agent can use", () => {
+  it("leaves out speech, guard and small models, and puts the recommended ones first", async () => {
+    const { agentModels } = await import("./components/Providers");
+    const groq = ["allam-2-7b", "whisper-large-v3", "meta-llama/llama-guard-4-12b", "playai-tts", "llama-3.1-8b-instant", "openai/gpt-oss-120b", "llama-3.3-70b-versatile"];
+    expect(agentModels("groq", groq)).toEqual(["openai/gpt-oss-120b", "llama-3.3-70b-versatile", "llama-3.1-8b-instant"]);
+  });
+});
