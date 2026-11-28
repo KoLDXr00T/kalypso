@@ -17,6 +17,8 @@ pub const POLICY_LOG: &str = "policy://log";
 /// An approval stopped waiting (answered anywhere, or timed out); the payload is its id.
 pub const POLICY_SETTLED: &str = "policy://settled";
 pub const AGENT_UPDATE: &str = "agent://update";
+/// Part of a reply still being written (`AgentDelta`); never stored.
+pub const AGENT_DELTA: &str = "agent://delta";
 /// A namespace's Board changed (src/task.rs); the payload is the namespace.
 pub const TASK_CHANGED: &str = "task://changed";
 
@@ -177,6 +179,20 @@ pub fn spawn_agent_events(
     mut blocks: tokio::sync::broadcast::Receiver<crate::gateway::BudgetBlocked>,
 ) {
     let mut updates = agents.subscribe();
+    let mut deltas = agents.subscribe_deltas();
+    let live = app.clone();
+    tauri::async_runtime::spawn(async move {
+        loop {
+            match deltas.recv().await {
+                Ok(d) => {
+                    let _ = live.emit(AGENT_DELTA, &d);
+                }
+                // A missed piece only shows late: the full text replaces it when it's stored.
+                Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => continue,
+                Err(_) => return,
+            }
+        }
+    });
     tauri::async_runtime::spawn(async move {
         loop {
             match updates.recv().await {

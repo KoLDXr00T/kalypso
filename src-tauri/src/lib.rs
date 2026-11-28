@@ -3,6 +3,7 @@
 
 pub mod agent;
 pub mod budget;
+pub mod chats;
 pub mod egress;
 pub mod error;
 pub mod events;
@@ -130,6 +131,13 @@ pub fn register<R: tauri::Runtime>(builder: tauri::Builder<R>) -> tauri::Builder
         ipc::master_get,
         ipc::master_ensure,
         ipc::master_new_chat,
+        ipc::chat_list,
+        ipc::chat_create,
+        ipc::chat_rename,
+        ipc::chat_archive,
+        ipc::chat_delete,
+        ipc::chat_search,
+        ipc::chat_import,
         ipc::provider_list,
         ipc::provider_save,
         ipc::provider_remove,

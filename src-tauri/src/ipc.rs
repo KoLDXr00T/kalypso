@@ -559,6 +559,60 @@ pub async fn master_new_chat(s: State<'_, AppState>, ns: String) -> Result<Optio
     agent::master::new_chat(&s.db, &s.rt, &s.agents, &ns).await
 }
 
+// ---------- Chats on the Ask page ----------
+
+/// The namespace's chats, oldest first (archived ones too); there is always at least one.
+#[tauri::command]
+pub fn chat_list(s: State<'_, AppState>, ns: String) -> Result<Vec<crate::chats::Chat>> {
+    ensure_ns(&s, &ns)?;
+    crate::chats::list(&s.db, &ns)
+}
+
+/// A new chat: the master agent starts a fresh conversation, and earlier chats stay readable.
+#[tauri::command]
+pub async fn chat_create(s: State<'_, AppState>, ns: String) -> Result<crate::chats::Chat> {
+    ensure_ns(&s, &ns)?;
+    agent::master::new_chat(&s.db, &s.rt, &s.agents, &ns).await?;
+    crate::chats::create(&s.db, &ns)
+}
+
+#[tauri::command]
+pub fn chat_rename(s: State<'_, AppState>, ns: String, id: String, title: String) -> Result<crate::chats::Chat> {
+    ensure_ns(&s, &ns)?;
+    crate::chats::rename(&s.db, &ns, &id, &title)
+}
+
+#[tauri::command]
+pub fn chat_archive(s: State<'_, AppState>, ns: String, id: String, archived: bool) -> Result<crate::chats::Chat> {
+    ensure_ns(&s, &ns)?;
+    crate::chats::archive(&s.db, &ns, &id, archived)
+}
+
+/// Delete a chat and what was said in it. Deleting the current chat starts a new one first.
+#[tauri::command]
+pub async fn chat_delete(s: State<'_, AppState>, ns: String, id: String) -> Result<()> {
+    ensure_ns(&s, &ns)?;
+    if crate::chats::is_newest(&s.db, &ns, &id)? {
+        agent::master::new_chat(&s.db, &s.rt, &s.agents, &ns).await?;
+        crate::chats::create(&s.db, &ns)?;
+    }
+    crate::chats::delete(&s.db, &ns, &id)
+}
+
+/// The ids of chats whose name or transcript contains `query`.
+#[tauri::command]
+pub fn chat_search(s: State<'_, AppState>, ns: String, query: String) -> Result<Vec<String>> {
+    ensure_ns(&s, &ns)?;
+    crate::chats::search(&s.db, &ns, &query)
+}
+
+/// One-time move of the chats this namespace kept in the browser's storage.
+#[tauri::command]
+pub fn chat_import(s: State<'_, AppState>, ns: String, chats: Vec<crate::chats::ChatImport>) -> Result<usize> {
+    ensure_ns(&s, &ns)?;
+    crate::chats::import(&s.db, &ns, &chats)
+}
+
 // ---------- Prompts, chat settings and memory ----------
 
 #[tauri::command]

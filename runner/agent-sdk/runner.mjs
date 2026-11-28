@@ -21,7 +21,31 @@ const AGENT_ID = process.env.KALYPSO_AGENT_ID || "agent";
 const STATE = path.join(process.env.KALYPSO_STATE_DIR || "/work/.kalypso", "agents", AGENT_ID);
 const MAX_TEXT = 8000;
 
-const emit = (event) => process.stdout.write(JSON.stringify(event) + "\n");
+// Partial reply text ("delta") is shown live but never stored: it is gathered for a moment and
+// sent as one line, so a fast model doesn't print a line per token. Any other event drops what
+// is still gathered, since the full text it belongs to has arrived (or the reply was cut short).
+const DELTA_MS = 50;
+let gathered = "";
+let gatherTimer = null;
+const write = (event) => process.stdout.write(JSON.stringify(event) + "\n");
+const flushDelta = () => {
+  if (gatherTimer) clearTimeout(gatherTimer);
+  gatherTimer = null;
+  if (gathered) write({ t: "delta", text: gathered });
+  gathered = "";
+};
+const delta = (text) => {
+  if (!text) return;
+  gathered += text;
+  if (gathered.length >= 4000) flushDelta();
+  else if (!gatherTimer) gatherTimer = setTimeout(flushDelta, DELTA_MS);
+};
+const emit = (event) => {
+  if (gatherTimer) clearTimeout(gatherTimer);
+  gatherTimer = null;
+  gathered = "";
+  write(event);
+};
 const clip = (s, n = MAX_TEXT) => (s.length > n ? s.slice(0, n) + ` … (${s.length - n} more characters)` : s);
 const fail = (text, code = 2) => {
   emit({ t: "error", text });
@@ -253,6 +277,8 @@ const options = {
   cwd: workDir,
   maxTurns,
   resume,
+  // Replies stream in as they are written (shown live, stored once complete).
+  includePartialMessages: true,
   // KALYPSO is the permission system: the hook below asks it about every call.
   permissionMode: "bypassPermissions",
   allowDangerouslySkipPermissions: true,
@@ -290,6 +316,10 @@ try {
     } else if (m.type === "system" && m.subtype === "init") {
       fs.writeFileSync(sessionFile, m.session_id);
       emit({ t: "ready", text: `${m.model} · ${m.tools.length} tools${resume ? " · resumed" : ""}` });
+    } else if (m.type === "stream_event") {
+      // Only the agent's own reply streams, not the text of subagents it starts.
+      const e = m.event;
+      if (!m.parent_tool_use_id && e?.type === "content_block_delta" && e.delta?.type === "text_delta") delta(e.delta.text);
     } else if (m.type === "assistant") {
       for (const b of m.message.content ?? []) {
         if (b.type === "text" && b.text.trim()) emit({ t: "text", text: clip(b.text) });

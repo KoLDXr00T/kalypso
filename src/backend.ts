@@ -19,6 +19,9 @@ import type { AgentPatch } from "./bindings/AgentPatch";
 import type { AgentRecord } from "./bindings/AgentRecord";
 import type { AgentRun } from "./bindings/AgentRun";
 import type { AgentUpdate } from "./bindings/AgentUpdate";
+import type { AgentDelta } from "./bindings/AgentDelta";
+import type { Chat as ChatRecord } from "./bindings/Chat";
+import type { ChatImport } from "./bindings/ChatImport";
 import type { NewAgent } from "./bindings/NewAgent";
 import type { Budget as BudgetRecord } from "./bindings/Budget";
 import type { BudgetAlert } from "./bindings/BudgetAlert";
@@ -134,6 +137,13 @@ export const api = {
   providerRemove: (ns: string, id: string) => invoke<void>("provider_remove", { ns, id }),
   providerModels: (ns: string, id: string) => invoke<string[]>("provider_models", { ns, id }),
   masterNewChat: (ns: string) => invoke<AgentRecord | null>("master_new_chat", { ns }),
+  chatList: (ns: string) => invoke<ChatRecord[]>("chat_list", { ns }),
+  chatCreate: (ns: string) => invoke<ChatRecord>("chat_create", { ns }),
+  chatRename: (ns: string, id: string, title: string) => invoke<ChatRecord>("chat_rename", { ns, id, title }),
+  chatArchive: (ns: string, id: string, archived: boolean) => invoke<ChatRecord>("chat_archive", { ns, id, archived }),
+  chatDelete: (ns: string, id: string) => invoke<void>("chat_delete", { ns, id }),
+  chatSearch: (ns: string, query: string) => invoke<string[]>("chat_search", { ns, query }),
+  chatImport: (ns: string, chats: ChatImport[]) => invoke<number>("chat_import", { ns, chats }),
   mcpList: (ns: string) => invoke<McpServer[]>("mcp_list", { ns }),
   mcpSave: (ns: string, server: McpInput) => invoke<McpServer>("mcp_save", { ns, server }),
   mcpDelete: (ns: string, id: string) => invoke<void>("mcp_delete", { ns, id }),
@@ -273,6 +283,8 @@ export const onTaskChanged = (fn: (ns: string) => void) => listen<string>("task:
 
 /** Agent status changes and transcript lines (src-tauri/src/agent/supervisor.rs). */
 export const onAgentUpdate = (fn: (e: AgentUpdate) => void) => listen<AgentUpdate>("agent://update", (e) => fn(e.payload));
+/** Part of a reply still being written; never stored (the full text arrives as an update). */
+export const onAgentDelta = (fn: (e: AgentDelta) => void) => listen<AgentDelta>("agent://delta", (e) => fn(e.payload));
 
 /** Open a link in the system browser (the desktop app's webview can't), or a new tab in the browser preview. */
 export function openUrl(url: string) {

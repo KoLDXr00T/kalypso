@@ -36,6 +36,21 @@ pub struct AgentUpdate {
     pub event: Option<AgentEvent>,
 }
 
+/// Part of a reply still being written (a few tokens), sent to the UI as it arrives and never
+/// stored: the full text is stored as a `text` event once it's complete. `after` is the id of
+/// the last stored event of the run when it was written, so a view can drop pieces that
+/// arrive after the full text, and start afresh when a new piece of text begins.
+#[derive(Debug, Clone, Serialize, TS)]
+#[ts(export)]
+pub struct AgentDelta {
+    pub ns: String,
+    pub agent_id: String,
+    pub run_id: String,
+    #[ts(type = "number")]
+    pub after: i64,
+    pub text: String,
+}
+
 /// A running (or restarting) agent.
 struct Live {
     ns: String,
@@ -57,6 +72,9 @@ pub struct Supervisor {
     rt: Runtime,
     live: Mutex<HashMap<String, Arc<Live>>>,
     updates: tokio::sync::broadcast::Sender<AgentUpdate>,
+    /// Kept apart from `updates`, so a burst of tokens can never push a stored event out of a
+    /// slow listener's queue.
+    deltas: tokio::sync::broadcast::Sender<AgentDelta>,
     backoff: Duration,
 }
 
@@ -67,11 +85,24 @@ impl Supervisor {
 
     /// `backoff` is the first restart delay; it doubles each time, up to 30 seconds.
     pub fn with_backoff(db: Arc<Db>, vault: Arc<Vault>, rt: Runtime, backoff: Duration) -> Arc<Self> {
-        Arc::new(Self { db, vault, rt, live: Mutex::default(), updates: tokio::sync::broadcast::channel(512).0, backoff })
+        Arc::new(Self {
+            db,
+            vault,
+            rt,
+            live: Mutex::default(),
+            updates: tokio::sync::broadcast::channel(512).0,
+            deltas: tokio::sync::broadcast::channel(256).0,
+            backoff,
+        })
     }
 
     pub fn subscribe(&self) -> tokio::sync::broadcast::Receiver<AgentUpdate> {
         self.updates.subscribe()
+    }
+
+    /// Replies as they are written (see [`AgentDelta`]).
+    pub fn subscribe_deltas(&self) -> tokio::sync::broadcast::Receiver<AgentDelta> {
+        self.deltas.subscribe()
     }
 
     pub fn is_live(&self, agent_id: &str) -> bool {
@@ -203,12 +234,18 @@ impl Supervisor {
             *live.input.lock().await = Some(run.input);
             live.turns.store(0, Ordering::SeqCst);
             let note = if attempt == 1 { "started".to_string() } else { format!("restarted (attempt {attempt})") };
-            self.event(&agent, &run_id, "status", &note);
+            let mut last = self.event(&agent, &run_id, "status", &note).unwrap_or(0);
             self.status(&agent, "running", if attempt == 1 { "" } else { "restarted after a crash" });
 
             let mut events = run.events;
             while let Some(ev) = events.next().await {
-                self.event(&agent, &run_id, ev.kind, &ev.text);
+                if ev.kind == "delta" {
+                    let d =
+                        AgentDelta { ns: agent.ns.clone(), agent_id: agent.id.clone(), run_id: run_id.clone(), after: last, text: ev.text };
+                    let _ = self.deltas.send(d);
+                    continue;
+                }
+                last = self.event(&agent, &run_id, ev.kind, &ev.text).unwrap_or(last);
                 // A finished task leaves the agent running, waiting for the next message.
                 if ev.kind == "result" {
                     self.status(&agent, "running", &format!("{}; waiting for a message", ev.text));
