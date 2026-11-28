@@ -127,11 +127,23 @@ export function useAgentConversation(ns: string, agent: Agent | undefined) {
     setStream((s) => (s && s.run_id === newest.current && s.after >= stored.current ? s : null));
   }, [ns, id, shown, live]);
 
+  // The loading placeholder only the first time for an agent; later reloads (more history, a new
+  // run) happen behind what is already on screen.
+  const loadedFor = useRef<string | undefined>(undefined);
   useEffect(() => {
     if (!live) return setEvents(agent ? sampleEvents(agent) : []);
-    setLoading(true);
-    load().catch(() => {}).finally(() => setLoading(false));
+    const first = loadedFor.current !== id;
+    if (first) setLoading(true);
+    load().catch(() => {}).finally(() => { loadedFor.current = id; if (first) setLoading(false); });
   }, [load]);
+
+  // Status changes come in bursts (stopping, starting, running): one reload for the lot.
+  const reloadTimer = useRef<number | undefined>(undefined);
+  const reloadSoon = useCallback(() => {
+    window.clearTimeout(reloadTimer.current);
+    reloadTimer.current = window.setTimeout(() => { load().catch(() => {}); }, 250);
+  }, [load]);
+  useEffect(() => () => window.clearTimeout(reloadTimer.current), []);
 
   useEffect(() => {
     if (!id || !live) return;
@@ -143,7 +155,7 @@ export function useAgentConversation(ns: string, agent: Agent | undefined) {
         stored.current = Math.max(stored.current, e.id);
         setStream((s) => settle(s, e));
         setEvents((l) => (l.some((x) => x.id === e.id) ? l : [...l, e]));
-      } else load().catch(() => {});
+      } else reloadSoon();
     });
     // Pieces of the reply being written, for the run on screen.
     const offDelta = onAgentDelta((d) => {
@@ -151,7 +163,7 @@ export function useAgentConversation(ns: string, agent: Agent | undefined) {
       setStream((s) => applyDelta(s, d, stored.current));
     });
     return () => { void off.then((f) => f()); void offDelta.then((f) => f()); };
-  }, [id, load, live]);
+  }, [id, load, live, reloadSoon]);
 
   const send = useCallback(
     async (text: string) => {
