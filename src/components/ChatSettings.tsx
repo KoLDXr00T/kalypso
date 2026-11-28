@@ -48,7 +48,7 @@ export function useChatPrefs(): [ChatPrefs, (p: Partial<ChatPrefs>) => void] {
 // ---------- The settings window ----------
 
 type Tab = "instructions" | "memory" | "preferences";
-const DEFAULTS: Settings = { instructions: "", style: "balanced", stop_when_done: true, memory: true };
+const DEFAULTS: Settings = { instructions: "", style: "balanced", stop_when_done: true, memory: true, stop_crew: true };
 
 export function ChatSettingsModal({ master, onClose }: { master: Agent | undefined; onClose: () => void }) {
   const { state, dispatch } = useStore();
@@ -132,6 +132,10 @@ export function ChatSettingsModal({ master, onClose }: { master: Agent | undefin
           <div className="cs-row">
             <div className="cs-row-text"><b>Stop agents when their work is done</b><span>Off: kalypso leaves them running for follow-ups.</span></div>
             <Toggle on={settings.stop_when_done} onChange={(v) => setSettings({ ...settings, stop_when_done: v })} label="Stop agents when done" />
+          </div>
+          <div className="cs-row">
+            <div className="cs-row-text"><b>Stopping kalypso stops its agents too</b><span>Also when you start a new chat. Its unfinished plan steps are cancelled. Agents you made yourself keep running.</span></div>
+            <Toggle on={settings.stop_crew} onChange={(v) => setSettings({ ...settings, stop_crew: v })} label="Stopping kalypso stops its agents" />
           </div>
           <div className="cs-row">
             <div className="cs-row-text"><b>Send with</b><span>The other combination adds a new line.</span></div>

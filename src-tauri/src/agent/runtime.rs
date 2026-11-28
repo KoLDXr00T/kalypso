@@ -121,6 +121,16 @@ impl AgentRuntime for CommandRuntime {
 }
 
 /// An agent's role as its runner sees it: the master agent's also says how to manage the others.
+/// The first task to hand a model runner: once per conversation, so a restart that resumes the
+/// conversation doesn't get it again (#160).
+fn first_task(a: &AgentRecord) -> &str {
+    if a.task_sent {
+        ""
+    } else {
+        &a.command
+    }
+}
+
 fn role_of(a: &AgentRecord, extra: &str) -> String {
     let master = if a.master { super::master::instructions(&a.ns) } else { String::new() };
     [a.role.as_str(), master.as_str(), extra].iter().filter(|p| !p.trim().is_empty()).cloned().collect::<Vec<_>>().join("\n\n")
@@ -153,7 +163,7 @@ impl AgentRuntime for ClaudeSdkRuntime {
             format!("KALYPSO_AGENT_ID={}", a.id),
             format!("KALYPSO_MODEL={}", a.model),
             format!("KALYPSO_ROLE={}", role_of(a, &ctx.extra)),
-            format!("KALYPSO_TASK={}", a.command),
+            format!("KALYPSO_TASK={}", first_task(a)),
             format!("KALYPSO_MAX_TURNS={}", a.max_turns),
             // Empty: the model's own default.
             format!("KALYPSO_EFFORT={}", a.effort),
@@ -209,7 +219,7 @@ impl AgentRuntime for OpenAiRuntime {
             format!("KALYPSO_PROVIDER={provider}"),
             format!("KALYPSO_MODEL={model}"),
             format!("KALYPSO_ROLE={}", role_of(a, &ctx.extra)),
-            format!("KALYPSO_TASK={}", a.command),
+            format!("KALYPSO_TASK={}", first_task(a)),
             format!("KALYPSO_MAX_TURNS={}", a.max_turns),
             // Empty: the model's own default.
             format!("KALYPSO_EFFORT={}", a.effort),
@@ -307,6 +317,31 @@ mod tests {
         assert_eq!(for_kind("claude-sdk").unwrap().kind(), "claude-sdk");
         assert!(for_kind("claude-code").is_err());
         assert_eq!(for_kind("command").unwrap().kind(), "command");
+    }
+
+    #[test]
+    fn the_first_task_goes_once_per_conversation() {
+        let db = crate::store::Db::open_in_memory().unwrap();
+        db.with(|c| Ok(c.execute_batch("INSERT INTO namespaces (id, name) VALUES ('work','work');")?)).unwrap();
+        let new = crate::agent::NewAgent {
+            name: "scout".into(),
+            role: None,
+            runtime: "claude-sdk".into(),
+            model: Some("claude-sonnet-5-5".into()),
+            sandbox_id: None,
+            command: Some("Fix the login test".into()),
+            max_turns: None,
+            restart: None,
+            max_restarts: None,
+            repo: None,
+            repo_account: None,
+            effort: None,
+        };
+        let a = crate::agent::create(&db, "work", new).unwrap();
+        assert_eq!(first_task(&a), "Fix the login test", "a new agent gets its task");
+        crate::agent::set_task_sent(&db, &a.id, true).unwrap();
+        let resumed = crate::agent::get(&db, "work", &a.id).unwrap();
+        assert_eq!(first_task(&resumed), "", "a restart that resumes the conversation doesn't get it again");
     }
 }
 

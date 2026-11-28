@@ -183,9 +183,20 @@ impl Supervisor {
                 tracing::warn!(agent = %agent.name, error = %e, "could not read the agent's skills");
                 "[]".into()
             });
-            let ctx = AgentCtx { agent: &agent, sandbox_id: &live.sandbox_id, provider: live.provider.clone(), extra, mcp, skills };
+            // Whether its first task was already delivered in this conversation, read at each
+            // (re)start: a resumed conversation must not get it twice (#160).
+            let mut agent_now = agent.clone();
+            agent_now.task_sent = super::get(&self.db, &agent.ns, &agent.id).map(|a| a.task_sent).unwrap_or(agent.task_sent);
+            let ctx = AgentCtx { agent: &agent_now, sandbox_id: &live.sandbox_id, provider: live.provider.clone(), extra, mcp, skills };
             let run = match rt.start(&ctx).await {
-                Ok(r) => r,
+                Ok(r) => {
+                    if agent.runtime != "command" && !agent.command.is_empty() && !agent_now.task_sent {
+                        if let Err(e) = super::set_task_sent(&self.db, &agent.id, true) {
+                            tracing::warn!(agent = %agent.name, error = %e, "could not record that the first task was delivered");
+                        }
+                    }
+                    r
+                }
                 Err(e) => {
                     self.status(&agent, "failed", &format!("could not start: {e}"));
                     break;
@@ -380,8 +391,20 @@ impl Supervisor {
         Ok((run_id, event))
     }
 
-    /// The gateway refused a request for budget: pause every running agent in that key's sandbox.
-    pub async fn on_budget_block(&self, ns: &str, key_id: &str, reason: &str) {
+    /// The gateway refused a request for budget: pause every running agent in that key's sandbox,
+    /// or, for a namespace-wide limit, every running agent in the namespace (#160), so none keeps
+    /// running tools while the others wait.
+    pub async fn on_budget_block(&self, ns: &str, key_id: &str, reason: &str, namespace: bool) {
+        if namespace {
+            for a in super::list(&self.db, ns).unwrap_or_default() {
+                if a.status == "running" && self.is_live(&a.id) {
+                    if let Err(e) = self.pause(ns, &a.id, &format!("budget: {reason}")).await {
+                        tracing::warn!(error = %e, agent = %a.name, "could not pause an agent over budget");
+                    }
+                }
+            }
+            return;
+        }
         let sandbox: Option<String> = self
             .db
             .with(|c| Ok(c.query_row("SELECT sandbox_id FROM gateway_keys WHERE id = ?1", [key_id], |r| r.get(0)).optional()?))
@@ -571,7 +594,7 @@ mod tests {
         e.sup.start(&e.ns, &a.id).await.unwrap();
         e.until(&a.id, "running", "").await;
         let key = crate::gateway::mint(&e.db, &e.ns, Some(&e.sb), "agents").unwrap().key.id;
-        e.sup.on_budget_block(&e.ns, &key, "daily cap reached").await;
+        e.sup.on_budget_block(&e.ns, &key, "daily cap reached", false).await;
         let paused = e.until(&a.id, "paused", "budget: daily cap reached").await;
         assert_eq!(paused.status, "paused");
         e.sup.stop(&e.ns, &a.id, "done").await.unwrap();

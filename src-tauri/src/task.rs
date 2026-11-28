@@ -287,6 +287,19 @@ pub fn plans_since(db: &Db, ns: &str, since: &str) -> Result<Vec<Plan>> {
     ids.iter().map(|id| plan(db, ns, id)).collect()
 }
 
+/// kalypso's plans in `ns` with steps still queued or running, oldest first.
+pub fn open_plans(db: &Db, ns: &str) -> Result<Vec<String>> {
+    db.with(|c| {
+        let mut st = c.prepare(
+            "SELECT p.id FROM task_plans p WHERE p.ns = ?1 AND p.created_by = 'kalypso'
+               AND EXISTS (SELECT 1 FROM tasks t WHERE t.plan_id = p.id AND t.status IN ('queued', 'running'))
+             ORDER BY p.created_at, p.rowid",
+        )?;
+        let rows = st.query_map([ns], |r| r.get(0))?.collect::<rusqlite::Result<Vec<String>>>()?;
+        Ok(rows)
+    })
+}
+
 /// A piece of delegated work: done when the agent answers, retried once on failure, and
 /// started only after `after` are done.
 pub fn create_delegated(db: &Db, ns: &str, plan_id: &str, agent_id: &str, title: &str, brief: &str, after: &[String]) -> Result<Task> {

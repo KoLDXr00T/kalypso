@@ -2,25 +2,30 @@
 // kx-agent: the master agent's handle on the namespace's other agents.
 //
 //   kx-agent list
-//   kx-agent create NAME --role "what it does" [--model M] [--effort low|medium|high] [--repo owner/name] [--task "first task"]
-//   kx-agent send NAME "message" [--wait 600]     start it if needed, send, wait for its answer
-//   kx-agent wait NAME [--timeout 600]            wait for its current work to finish
+//   kx-agent create NAME --role "what it does" [--model M] [--effort low|medium|high] [--repo owner/name] [--task "first task"] [--max-turns N]
+//   kx-agent send NAME "message" [--wait 100]     start it if needed, send, wait for the answer to this message
+//   kx-agent wait NAME [--timeout 100]            wait for its current work to finish
 //   kx-agent log NAME [--limit 30]                what it said and did most recently
 //   kx-agent start NAME | stop NAME | delete NAME
+//   kx-agent remember "fact" | memories | update-memory ID "fact" | forget ID
+//   kx-agent plan | task | plan-wait | plan-show | steer | plan-stop | task-* | cancel | retry | reassign   (see --help)
 //
 // KALYPSO does the work (and checks that the caller is the master agent); this only asks.
 
 import fs from "node:fs";
 import http from "node:http";
 
+// Default wait, in seconds: under the shell tool's limit on both runtimes (120 s), so the tool
+// never kills kx-agent mid-wait. Same as DEFAULT_WAIT in src-tauri/src/agent/master.rs.
+const WAIT = 100;
 const SOCK = process.env.KALYPSO_GATEWAY_SOCK || "/run/kalypso/gateway/gateway.sock";
 const KEY_FILE = process.env.KALYPSO_GATEWAY_KEY_FILE || "/run/kalypso/secrets/KALYPSO_GATEWAY_KEY";
 const RELAY = process.env.KALYPSO_GATEWAY_URL;
 
 const USAGE = `usage:
   kx-agent list
-  kx-agent create NAME --role "what it does" [--model M] [--effort low|medium|high] [--repo owner/name] [--task "first task"]
-  kx-agent send NAME "message" [--wait SECONDS]   (default: wait up to 600s for the answer; --wait 0 returns at once)
+  kx-agent create NAME --role "what it does" [--model M] [--effort low|medium|high] [--repo owner/name] [--task "first task"] [--max-turns N]
+  kx-agent send NAME "message" [--wait SECONDS]   (default: wait up to 100s for the answer; --wait 0 returns at once)
   kx-agent wait NAME [--timeout SECONDS]
   kx-agent log NAME [--limit N]
   kx-agent start NAME | stop NAME | delete NAME
@@ -143,7 +148,7 @@ try {
     case "create": {
       needName();
       if (!flags.role) die('say what the agent is for with --role "..."');
-      const a = await call("POST", "", { name, role: flags.role, model: flags.model, effort: flags.effort, repo: flags.repo, task: flags.task });
+      const a = await call("POST", "", { name, role: flags.role, model: flags.model, effort: flags.effort, repo: flags.repo, task: flags.task, max_turns: flags["max-turns"] === undefined ? undefined : num(flags["max-turns"]) });
       process.stdout.write(`Created ${line(a)}\n${flags.task ? "It has started on its task." : `Give it work with: kx-agent send ${a.name} "..."`}\n`);
       break;
     }
@@ -151,12 +156,12 @@ try {
       needName();
       const text = pos.slice(1).join(" ").trim();
       if (!text) die("say what to send, in quotes");
-      process.stdout.write(report(await call("POST", `/${enc(name)}/message`, { text, wait: num(flags.wait, 600) })) + "\n");
+      process.stdout.write(report(await call("POST", `/${enc(name)}/message`, { text, wait: num(flags.wait, WAIT) })) + "\n");
       break;
     }
     case "wait":
       needName();
-      process.stdout.write(report(await call("GET", `/${enc(name)}?wait=${num(flags.timeout, 600)}`)) + "\n");
+      process.stdout.write(report(await call("GET", `/${enc(name)}?wait=${num(flags.timeout, WAIT)}`)) + "\n");
       break;
     case "log": {
       needName();
@@ -220,7 +225,7 @@ try {
     }
     case "plan-wait": {
       if (!name) die("usage: kx-agent plan-wait PLAN_ID [--timeout SECONDS]");
-      const p = await call("GET", `/${enc(name)}?wait=${num(flags.timeout, 900)}`, undefined, "/_kalypso/plans");
+      const p = await call("GET", `/${enc(name)}?wait=${num(flags.timeout, WAIT)}`, undefined, "/_kalypso/plans");
       process.stdout.write(planReport(p) + "\n");
       break;
     }
@@ -245,7 +250,7 @@ try {
     case "task-wait":
     case "task-show": {
       if (!name) die(`usage: kx-agent ${cmd} TASK_ID`);
-      const q = cmd === "task-wait" ? `?wait=${num(flags.timeout, 600)}` : "";
+      const q = cmd === "task-wait" ? `?wait=${num(flags.timeout, WAIT)}` : "";
       process.stdout.write(taskReport(await call("GET", `/${enc(name)}${q}`, undefined, "/_kalypso/tasks")) + "\n");
       break;
     }

@@ -4,13 +4,19 @@
 //! Everything it does is audited under its own name, and it can never act on itself.
 //!
 //! - `GET    /_kalypso/agents`                      the other agents
-//! - `POST   /_kalypso/agents`                      create one, in its own sandbox
+//! - `POST   /_kalypso/agents`                      create one, in its own sandbox (`max_turns`
+//!   per task defaults to [`master::WORKER_TURNS`]; at most [`master::MAX_WORKERS`] of its own)
 //! - `GET    /_kalypso/agents/{name}?limit=&wait=`  its state and recent transcript; `wait` holds
-//!   the answer until its current work ends
+//!   the answer until its newest message has been answered
 //! - `POST   /_kalypso/agents/{name}/start|stop`
 //! - `POST   /_kalypso/agents/{name}/message`       send a message (starting it if needed) and,
-//!   with `wait`, return what it answered
+//!   with `wait`, return the answer to that message, not to one queued before it
 //! - `DELETE /_kalypso/agents/{name}`
+//! - `GET    /_kalypso/memory`                      what the master remembers, with ids
+//! - `POST   /_kalypso/memory`                      save a fact (if the user allows memory)
+//! - `POST   /_kalypso/memory/{id}` | `DELETE /_kalypso/memory/{id}`  correct or drop one
+//!
+//! Its plans and their tasks on the Board are in `gateway::tasks`.
 
 use std::sync::Arc;
 use std::time::Duration;
@@ -24,7 +30,7 @@ use serde_json::{json, Value};
 
 use super::{resolve, token, Gateway};
 use crate::agent::supervisor::{AgentUpdate, Supervisor};
-use crate::agent::{self, master, AgentRecord, NewAgent};
+use crate::agent::{self, master, AgentRecord, Answer, NewAgent};
 use crate::error::KalypsoError;
 
 /// Longest a request may wait for an agent's answer; the master can ask again.
@@ -115,6 +121,9 @@ pub struct Create {
     /// Reasoning effort: low for lookups and summaries, medium for routine work, high for hard problems.
     #[serde(default)]
     effort: Option<String>,
+    /// Model turns per task; [`master::WORKER_TURNS`] when not given.
+    #[serde(default)]
+    max_turns: Option<u32>,
 }
 
 pub async fn create(State(gw): State<Arc<Gateway>>, headers: HeaderMap, Json(req): Json<Create>) -> Response {
@@ -128,8 +137,19 @@ pub async fn create(State(gw): State<Arc<Gateway>>, headers: HeaderMap, Json(req
         Ok(a) => a,
         Err(e) => return error(e),
     };
-    if existing.iter().filter(|a| !a.master).count() >= master::MAX_WORKERS {
-        return fail(StatusCode::CONFLICT, format!("this namespace already has {} agents, the most a master agent may manage. Reuse one, or delete one the user no longer needs.", master::MAX_WORKERS));
+    // Only the agents it made count: the user's own agents are theirs, whatever their number.
+    if master::own_workers(&existing) >= master::MAX_WORKERS {
+        return fail(
+            StatusCode::CONFLICT,
+            format!(
+                "you already made {} agents, the most you may have. Reuse one, or delete one of yours whose work is finished.",
+                master::MAX_WORKERS
+            ),
+        );
+    }
+    let max_turns = req.max_turns.unwrap_or(master::WORKER_TURNS);
+    if !(1..=master::MAX_WORKER_TURNS).contains(&max_turns) {
+        return fail(StatusCode::BAD_REQUEST, format!("--max-turns must be between 1 and {}", master::MAX_WORKER_TURNS));
     }
     let name = req.name.trim().to_string();
     // The same model as the master unless told otherwise, on the runtime that model needs.
@@ -156,14 +176,14 @@ pub async fn create(State(gw): State<Arc<Gateway>>, headers: HeaderMap, Json(req
         model: Some(model),
         sandbox_id: Some(sandbox_id),
         command: task.clone(),
-        max_turns: None,
+        max_turns: Some(max_turns),
         restart: Some("on-failure".into()),
         max_restarts: None,
         repo,
         repo_account,
         effort: req.effort.map(|e| e.trim().to_string()).filter(|e| !e.is_empty()),
     };
-    let created = match agent::create(&gw.db, &ns, new) {
+    let created = match agent::create_by(&gw.db, &ns, new, "kalypso") {
         Ok(a) => a,
         Err(e) => return error(e),
     };
@@ -194,12 +214,14 @@ pub async fn show(State(gw): State<Arc<Gateway>>, headers: HeaderMap, Path(name)
     };
     if let Some(secs) = param(q.as_deref(), "wait") {
         let rx = sup.subscribe();
-        // Already finished or never started: answer from the transcript instead of waiting.
-        if a.status != "running" || !busy(&gw, &a) {
+        // Already answered or never started: answer from the transcript instead of waiting.
+        let pending = if a.status == "running" { agent::pending_input(&gw.db, &a) } else { None };
+        let Some((run_id, input)) = pending else {
             return Json(outcome(&gw, &a, last_reply(&gw, &a), false)).into_response();
-        }
-        let (texts, timed_out) = until_done(rx, &a.id, secs).await;
-        return Json(outcome(&gw, &a, texts, timed_out)).into_response();
+        };
+        let ahead = agent::answers_ahead(&gw.db, &run_id, input);
+        let (reply, timed_out) = until_answered(&gw, &sup, rx, &a, &run_id, input, ahead, secs).await;
+        return Json(outcome(&gw, &a, reply, timed_out)).into_response();
     }
     let mut v = view(&a);
     v["log"] = json!(recent(&gw, &a, param(q.as_deref(), "limit").unwrap_or(30).clamp(1, 200) as u32));
@@ -267,15 +289,21 @@ pub async fn act(
                 }
             }
             let _ = gw.db.audit(Some(&ns), &me.name, "master.agent.message", &name);
-            if let Err(e) = sup.send(&ns, &a.id, text).await {
-                return error(e);
-            }
+            // The agent may still be on earlier messages (a `--wait 0`, a wait that ran out): it
+            // answers them in order, so the answer to this one comes after theirs.
+            let (run_id, input) = match sup.send_tracked(&ns, &a.id, text).await {
+                Ok(sent) => sent,
+                Err(e) => return error(e),
+            };
+            let ahead = agent::answers_ahead(&gw.db, &run_id, input);
             let secs = msg.wait.unwrap_or(0);
             if secs == 0 {
-                return Json(json!({ "name": name, "status": "running", "reason": "", "reply": "", "delivered": true })).into_response();
+                let queued = if ahead > 0 { format!("it answers {ahead} earlier message(s) first") } else { String::new() };
+                return Json(json!({ "name": name, "status": "running", "reason": queued, "reply": "", "delivered": true }))
+                    .into_response();
             }
-            let (texts, timed_out) = until_done(rx, &a.id, secs).await;
-            Json(outcome(&gw, &a, texts, timed_out)).into_response()
+            let (reply, timed_out) = until_answered(&gw, &sup, rx, &a, &run_id, input, ahead, secs).await;
+            Json(outcome(&gw, &a, reply, timed_out)).into_response()
         }
         other => fail(StatusCode::NOT_FOUND, format!("unknown action {other}")),
     }
@@ -303,85 +331,76 @@ pub async fn remove(State(gw): State<Arc<Gateway>>, headers: HeaderMap, Path(nam
     }
 }
 
-/// What ended a stretch of work, from the agent's transcript: ("result" | "error", text).
-struct Ended {
-    kind: String,
-    text: String,
-}
-
-/// Collect what the agent says until its work ends (a result, an error, or it stops), or time runs out.
-async fn until_done(mut rx: tokio::sync::broadcast::Receiver<AgentUpdate>, agent_id: &str, secs: u64) -> (Reply, bool) {
-    let mut reply = Reply::default();
+/// Wait until the agent has answered the message on line `input` of `run_id` (after the answers
+/// to `ahead` messages queued before it), it stops, or time runs out. Every check reads the
+/// transcript, so a burst of lines the listener missed changes nothing.
+#[allow(clippy::too_many_arguments)]
+async fn until_answered(
+    gw: &Gateway,
+    sup: &Supervisor,
+    mut rx: tokio::sync::broadcast::Receiver<AgentUpdate>,
+    a: &AgentRecord,
+    run_id: &str,
+    input: i64,
+    ahead: usize,
+    secs: u64,
+) -> (Answer, bool) {
     let deadline = tokio::time::Instant::now() + Duration::from_secs(secs.min(MAX_WAIT));
     loop {
-        let next = tokio::time::timeout_at(deadline, rx.recv()).await;
-        let update = match next {
-            Err(_) => return (reply, true),
-            Ok(Err(tokio::sync::broadcast::error::RecvError::Lagged(_))) => continue,
-            Ok(Err(_)) => return (reply, false),
-            Ok(Ok(u)) => u,
-        };
-        if update.agent_id != agent_id {
-            continue;
+        let answer = agent::answer_to(&gw.db, &a.ns, run_id, input, ahead).unwrap_or_default();
+        if answer.ended.is_some() {
+            return (answer, false);
         }
-        if let Some(ev) = &update.event {
-            match ev.kind.as_str() {
-                "text" => reply.texts.push(ev.text.clone()),
-                "result" | "error" => {
-                    reply.ended = Some(Ended { kind: ev.kind.clone(), text: ev.text.clone() });
-                    return (reply, false);
-                }
-                _ => {}
+        // It stopped, was paused, or restarted into a new run that never got the message.
+        let now = agent::get(&gw.db, &a.ns, &a.id).unwrap_or_else(|_| a.clone());
+        let same_run = agent::latest_run(&gw.db, a).is_some_and(|r| r.id == run_id && r.ended_at.is_none());
+        if !sup.is_live(&a.id) || !same_run || matches!(now.status.as_str(), "stopped" | "failed" | "paused") {
+            return (answer, false);
+        }
+        // Until something about this agent changes.
+        loop {
+            match tokio::time::timeout_at(deadline, rx.recv()).await {
+                Err(_) => return (agent::answer_to(&gw.db, &a.ns, run_id, input, ahead).unwrap_or_default(), true),
+                Ok(Ok(u)) if u.agent_id != a.id => continue,
+                Ok(Ok(_)) | Ok(Err(tokio::sync::broadcast::error::RecvError::Lagged(_))) => break,
+                Ok(Err(_)) => return (answer, false),
             }
-        }
-        if matches!(update.status.as_deref(), Some("stopped" | "failed" | "paused")) {
-            return (reply, false);
         }
     }
 }
 
-#[derive(Default)]
-struct Reply {
-    texts: Vec<String>,
-    ended: Option<Ended>,
-}
-
-fn latest_events(gw: &Gateway, a: &AgentRecord) -> Vec<agent::AgentEvent> {
-    agent::latest_events(&gw.db, a)
-}
-
-fn busy(gw: &Gateway, a: &AgentRecord) -> bool {
-    agent::busy(&gw.db, a)
-}
-
-/// What the agent said since its last message (or since it started), and how that ended.
-fn last_reply(gw: &Gateway, a: &AgentRecord) -> Reply {
-    let events = latest_events(gw, a);
-    let from = events.iter().rposition(|e| e.kind == "input").map(|i| i + 1).unwrap_or(0);
-    let mut reply = Reply::default();
-    for e in &events[from..] {
+/// The answer to the agent's newest message (or what it said in its run if it got none).
+fn last_reply(gw: &Gateway, a: &AgentRecord) -> Answer {
+    let Some(run) = agent::latest_run(&gw.db, a) else { return Answer::default() };
+    if let Some(input) = agent::last_input(&gw.db, &run.id) {
+        let ahead = agent::answers_ahead(&gw.db, &run.id, input);
+        return agent::answer_to(&gw.db, &a.ns, &run.id, input, ahead).unwrap_or_default();
+    }
+    let mut reply = Answer::default();
+    for e in agent::latest_events(&gw.db, a) {
         match e.kind.as_str() {
-            "text" => reply.texts.push(e.text.clone()),
-            "result" | "error" => reply.ended = Some(Ended { kind: e.kind.clone(), text: e.text.clone() }),
+            "text" => reply.texts.push(e.text),
+            "result" | "error" => reply.ended = Some((e.kind, e.text)),
             _ => {}
         }
     }
     reply
 }
 
-fn outcome(gw: &Gateway, a: &AgentRecord, reply: Reply, timed_out: bool) -> Value {
+fn outcome(gw: &Gateway, a: &AgentRecord, reply: Answer, timed_out: bool) -> Value {
     let now = agent::get(&gw.db, &a.ns, &a.id).unwrap_or_else(|_| a.clone());
     let mut v = json!({ "name": now.name, "status": now.status, "reason": now.status_reason, "reply": clip(&reply.texts.join("\n\n")), "timed_out": timed_out });
-    if let Some(end) = reply.ended {
-        v[end.kind.as_str()] = json!(end.text);
+    if let Some((kind, text)) = reply.ended {
+        v[kind.as_str()] = json!(text);
     }
     v
 }
 
+/// The newest `limit` lines of its newest run.
 fn recent(gw: &Gateway, a: &AgentRecord, limit: u32) -> Vec<Value> {
-    let events = latest_events(gw, a);
-    let skip = events.len().saturating_sub(limit as usize);
-    events[skip..].iter().map(|e| json!({ "kind": e.kind, "text": clip(&e.text) })).collect()
+    let Some(run) = agent::latest_run(&gw.db, a) else { return vec![] };
+    let events = agent::tail_events(&gw.db, &run.id, limit).unwrap_or_default();
+    events.iter().map(|e| json!({ "kind": e.kind, "text": clip(&e.text) })).collect()
 }
 
 /// `GET /_kalypso/memory`: what the master agent remembers.
@@ -391,8 +410,10 @@ pub async fn memories(State(gw): State<Arc<Gateway>>, headers: HeaderMap) -> Res
         Err(r) => return r,
     };
     match crate::prompts::memories(&gw.db, &me.ns) {
-        Ok(m) => Json(m.into_iter().map(|m| json!({ "text": m.text, "source": m.source, "at": m.created_at })).collect::<Vec<_>>())
-            .into_response(),
+        Ok(m) => {
+            Json(m.into_iter().map(|m| json!({ "id": m.id, "text": m.text, "source": m.source, "at": m.created_at })).collect::<Vec<_>>())
+                .into_response()
+        }
         Err(e) => error(e),
     }
 }

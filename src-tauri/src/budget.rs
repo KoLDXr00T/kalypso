@@ -101,6 +101,9 @@ pub struct BudgetOverview {
 pub struct Decision {
     /// Refuse with this message.
     pub block: Option<String>,
+    /// The block comes from a namespace-wide limit (the monthly limit or a `namespace` rule),
+    /// so every agent in the namespace is paused, not only the caller's sandbox (#160).
+    pub block_namespace: bool,
     /// Send the request with this model instead.
     pub downgrade: Option<String>,
     /// Notifications to show, each once per period.
@@ -309,6 +312,7 @@ pub fn check(db: &Db, ns: &str, key_id: &str) -> Result<Decision> {
             let month = spent(c, ns, "namespace", "month")?;
             let key = period_key(c, "month", key_id)?;
             if month >= budget.monthly_limit {
+                d.block_namespace = true;
                 d.block = Some(format!(
                     "Budget reached: namespace {ns} spent {} of its {} monthly limit. Requests resume on the 1st, or raise the limit.",
                     usd(month),
@@ -345,6 +349,9 @@ pub fn check(db: &Db, ns: &str, key_id: &str) -> Result<Decision> {
                     if d.block.is_none() {
                         d.block =
                             Some(format!("Budget reached: {who} spent {} of its {cap}. {}, or raise the cap.", usd(s), resumes(&r.period)));
+                    }
+                    if r.target == "namespace" {
+                        d.block_namespace = true;
                     }
                     if first {
                         d.alerts.push(format!("{who} reached its {cap}. Model requests are paused."));
@@ -479,6 +486,7 @@ mod tests {
         spend(&db, "k-run", 2_000_000, 0);
         let d = check(&db, "work", "k-run").unwrap();
         assert!(d.block.as_deref().unwrap().contains("$10.50 of its $10.00 monthly limit"), "{:?}", d.block);
+        assert!(d.block_namespace, "the monthly limit pauses the whole namespace");
         assert_eq!(overview(&db, "work").unwrap().blocks.len(), 1);
     }
 
@@ -490,6 +498,7 @@ mod tests {
         spend(&db, "k-run", 1_500_000, 0);
         spend(&db, "k-run", 9_000_000, 2); // yesterday's spend doesn't count
         let d = check(&db, "work", "k-run").unwrap();
+        assert!(!d.block_namespace, "a sandbox cap pauses only that sandbox");
         let msg = d.block.unwrap();
         assert!(msg.contains("box spent $5.50 of its $5.00 daily cap") && msg.contains("tomorrow"), "{msg}");
         assert_eq!(d.alerts.len(), 1);
@@ -498,6 +507,9 @@ mod tests {
         let o = overview(&db, "work").unwrap();
         assert_eq!((o.rules[0].spent, o.rules[0].hit), (5_500_000, true));
         assert_eq!(o.blocks[0].label, "box");
+        // A namespace rule pauses everyone.
+        create_rule(&db, "work", rule("namespace", "day", 1_000_000, "pause")).unwrap();
+        assert!(check(&db, "work", "k-cli").unwrap().block_namespace);
     }
 
     #[test]

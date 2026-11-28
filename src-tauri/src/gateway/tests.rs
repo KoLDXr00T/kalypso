@@ -686,6 +686,12 @@ async fn only_the_master_agent_manages_agents() {
     // The host TCP port doesn't serve these routes at all.
     assert_ne!(http.get(&tcp).bearer_auth(&master_key).send().await.unwrap().status(), 200);
 
+    // Memories come with the ids that update-memory and forget take (#160).
+    crate::prompts::remember(&db, "work", "The user prefers Postgres", "kalypso").unwrap();
+    let base_mem = url.replace("/_kalypso/agents", "/_kalypso/memory");
+    let mems: Vec<serde_json::Value> = http.get(&base_mem).bearer_auth(&master_key).send().await.unwrap().json().await.unwrap();
+    assert!(mems.iter().any(|m| m["text"] == "The user prefers Postgres" && m["id"].as_str().is_some_and(|id| !id.is_empty())), "{mems:?}");
+
     // The master sees the others, not itself.
     let list: Vec<serde_json::Value> = http.get(&url).bearer_auth(&master_key).send().await.unwrap().json().await.unwrap();
     assert_eq!(list.len(), 1);

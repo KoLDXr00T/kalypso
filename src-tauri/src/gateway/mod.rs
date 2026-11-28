@@ -419,6 +419,8 @@ pub struct BudgetBlocked {
     pub ns: String,
     pub key_id: String,
     pub reason: String,
+    /// A namespace-wide limit: pause every agent in the namespace.
+    pub namespace: bool,
 }
 
 /// A budget notification for the user.
@@ -1062,7 +1064,12 @@ async fn proxy(State(gw): State<Arc<Gateway>>, req: Request) -> Response {
 
     let call = Call { gw: gw.clone(), key_id, ns, source, provider: provider.to_string(), model, stream, started: Instant::now() };
     if let Some(msg) = decision.block {
-        let _ = gw.blocks.send(BudgetBlocked { ns: call.ns.clone(), key_id: call.key_id.clone(), reason: msg.clone() });
+        let _ = gw.blocks.send(BudgetBlocked {
+            ns: call.ns.clone(),
+            key_id: call.key_id.clone(),
+            reason: msg.clone(),
+            namespace: decision.block_namespace,
+        });
         call.finish(402, None, None);
         return fail(format, StatusCode::PAYMENT_REQUIRED, &msg);
     }

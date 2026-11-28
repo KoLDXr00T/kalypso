@@ -510,6 +510,12 @@ pub async fn agent_start(s: State<'_, AppState>, ns: String, id: String) -> Resu
 #[tauri::command]
 pub async fn agent_stop(s: State<'_, AppState>, ns: String, id: String) -> Result<AgentRecord> {
     ensure_ns(&s, &ns)?;
+    // Stopping kalypso also stops the work it set going, unless the user turned that off (#160).
+    if agent::get(&s.db, &ns, &id)?.master {
+        if let Some(m) = agent::master::stop(&s.db, &s.agents, &s.board, &ns).await? {
+            return Ok(m);
+        }
+    }
     s.agents.stop(&ns, &id, "stopped by you").await
 }
 
@@ -556,7 +562,7 @@ pub async fn master_ensure(s: State<'_, AppState>, ns: String, model: Option<Str
 #[tauri::command]
 pub async fn master_new_chat(s: State<'_, AppState>, ns: String) -> Result<Option<AgentRecord>> {
     ensure_ns(&s, &ns)?;
-    agent::master::new_chat(&s.db, &s.rt, &s.agents, &ns).await
+    agent::master::new_chat(&s.db, &s.rt, &s.agents, &s.board, &ns).await
 }
 
 // ---------- Prompts, chat settings and memory ----------

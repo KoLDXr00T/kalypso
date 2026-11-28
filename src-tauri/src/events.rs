@@ -191,7 +191,7 @@ pub fn spawn_agent_events(
     tauri::async_runtime::spawn(async move {
         loop {
             match blocks.recv().await {
-                Ok(b) => agents.on_budget_block(&b.ns, &b.key_id, &b.reason).await,
+                Ok(b) => agents.on_budget_block(&b.ns, &b.key_id, &b.reason, b.namespace).await,
                 Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => continue,
                 Err(_) => return,
             }

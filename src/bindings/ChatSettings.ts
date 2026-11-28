@@ -16,4 +16,8 @@ stop_when_done: boolean,
 /**
  * Give the master agent its memory, and let it save new memories.
  */
-memory: boolean, };
+memory: boolean, 
+/**
+ * Stopping the master agent, or starting a new chat, also stops its plans and the agents it made.
+ */
+stop_crew: boolean, };

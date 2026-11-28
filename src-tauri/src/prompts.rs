@@ -182,11 +182,13 @@ pub struct ChatSettings {
     pub stop_when_done: bool,
     /// Give the master agent its memory, and let it save new memories.
     pub memory: bool,
+    /// Stopping the master agent, or starting a new chat, also stops its plans and the agents it made.
+    pub stop_crew: bool,
 }
 
 impl Default for ChatSettings {
     fn default() -> Self {
-        Self { instructions: String::new(), style: "balanced".into(), stop_when_done: true, memory: true }
+        Self { instructions: String::new(), style: "balanced".into(), stop_when_done: true, memory: true, stop_crew: true }
     }
 }
 
@@ -397,7 +399,13 @@ mod tests {
         set_chat_settings(
             &db,
             "work",
-            ChatSettings { instructions: "Answer in French.".into(), style: "concise".into(), stop_when_done: false, memory: true },
+            ChatSettings {
+                instructions: "Answer in French.".into(),
+                style: "concise".into(),
+                stop_when_done: false,
+                memory: true,
+                stop_crew: true,
+            },
         )
         .unwrap();
         remember(&db, "work", "The main repo is acme/platform", "you").unwrap();
