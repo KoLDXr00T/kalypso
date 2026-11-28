@@ -19,8 +19,14 @@ const COLUMNS: { id: TaskStatus; label: string; dot: string }[] = [
   { id: "failed", label: "Failed", dot: "var(--err)" },
 ];
 
-type TaskEdit = Partial<Pick<Task, "title" | "description" | "agentId" | "priority">>;
-interface NewTaskInput { title: string; description?: string; agentId: string; priority: Task["priority"]; ticket?: TicketRef }
+type TaskEdit = Partial<Pick<Task, "title" | "description" | "agentId" | "priority" | "verify" | "maxAttempts">>;
+interface NewTaskInput { title: string; description?: string; agentId: string; priority: Task["priority"]; ticket?: TicketRef; verify?: string; maxAttempts?: number }
+
+/** How a running task's note starts while its check runs (src-tauri/src/task.rs). */
+const CHECKING = "checking: ";
+/** How the notes from a failed check start. */
+const CHECK_NOTE = "The automatic check ";
+const MAX_ATTEMPTS = 10;
 
 /** UTC "YYYY-MM-DD HH:MM:SS" from the core, as a local "HH:MM". */
 const hhmm = (ts: string | null) => (ts ? new Date(`${ts.replace(" ", "T")}Z`).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" }) : "");
@@ -30,6 +36,7 @@ const fromRecord = (r: TaskRecord): Task => ({
   status: r.status as TaskStatus, priority: r.priority as Task["priority"], progress: 0,
   startedAt: hhmm(r.started_at), minutes: Math.round(r.seconds / 60), cost: r.cost_usd, pr: null,
   note: r.status_note, result: r.result, reviewNote: r.review_note, attempts: r.attempts,
+  verify: r.verify || undefined, maxAttempts: r.max_attempts,
 });
 
 /**
@@ -74,7 +81,14 @@ function useBoard() {
     const merged = { ...p?.patch, ...patch };
     const timer = window.setTimeout(() => {
       pending.current.delete(id);
-      call(api.taskUpdate(ns, id, { title: merged.title, description: merged.description ?? (("description" in merged) ? "" : undefined), agent_id: merged.agentId, priority: merged.priority }));
+      call(api.taskUpdate(ns, id, {
+        title: merged.title,
+        description: merged.description ?? (("description" in merged) ? "" : undefined),
+        agent_id: merged.agentId,
+        priority: merged.priority,
+        verify: merged.verify ?? (("verify" in merged) ? "" : undefined),
+        max_attempts: merged.maxAttempts,
+      }));
     }, 500);
     pending.current.set(id, { patch: merged, timer });
   };
@@ -84,8 +98,8 @@ function useBoard() {
     loading: live && records === null,
     tasks: live ? records ?? [] : sample,
     create: async (t: NewTaskInput) => {
-      if (live) return call(api.taskCreate(ns, { agent_id: t.agentId, title: t.title, description: t.description, priority: t.priority }));
-      dispatch({ type: "addTask", task: { id: uid("t"), ns, title: t.title, description: t.description, agentId: t.agentId, status: "queued", priority: t.priority, progress: 0, startedAt: "", minutes: 0, cost: 0, pr: null, ticket: t.ticket } });
+      if (live) return call(api.taskCreate(ns, { agent_id: t.agentId, title: t.title, description: t.description, priority: t.priority, verify: t.verify, max_attempts: t.maxAttempts }));
+      dispatch({ type: "addTask", task: { id: uid("t"), ns, title: t.title, description: t.description, agentId: t.agentId, status: "queued", priority: t.priority, progress: 0, startedAt: "", minutes: 0, cost: 0, pr: null, ticket: t.ticket, verify: t.verify, maxAttempts: t.maxAttempts } });
       return true;
     },
     update,
@@ -257,6 +271,9 @@ function NewTask({ board, onClose }: { board: Board; onClose: () => void }) {
   const [description, setDescription] = useState("");
   const [agentId, setAgentId] = useState(agents[0]?.id ?? "");
   const [priority, setPriority] = useState<Task["priority"]>("normal");
+  const [verify, setVerify] = useState("");
+  // Empty: 3 with a check, 1 without (the core decides).
+  const [maxAttempts, setMaxAttempts] = useState("");
   const { errors, check, clear } = useErrors();
 
   const create = async () => {
@@ -264,9 +281,11 @@ function NewTask({ board, onClose }: { board: Board; onClose: () => void }) {
       title: title.trim() ? undefined : "Give the task a title.",
       description: description.length > MAX_DESCRIPTION ? `Keep the description under ${MAX_DESCRIPTION} characters.` : undefined,
       agent: agentId ? undefined : agents.length ? "Pick an agent." : "Create an agent first.",
+      attempts: maxAttempts === "" || validAttempts(Number(maxAttempts)) ? undefined : `Use a whole number from 1 to ${MAX_ATTEMPTS}.`,
     });
     if (!ok) return;
-    if (!(await board.create({ title: title.trim(), description: description.trim() || undefined, agentId, priority }))) return;
+    const input = { title: title.trim(), description: description.trim() || undefined, agentId, priority, verify: verify.trim() || undefined, maxAttempts: maxAttempts === "" ? undefined : Number(maxAttempts) };
+    if (!(await board.create(input))) return;
     toast("Task queued");
     onClose();
   };
@@ -297,12 +316,22 @@ function NewTask({ board, onClose }: { board: Board; onClose: () => void }) {
           </select>
         </label>
       </div>
+      <div className="field-row">
+        <Field label="Check command" hint="Optional. Runs in the agent's sandbox when it says it's done. The task goes to review only if it exits 0.">
+          <input className="input mono" value={verify} onChange={(e) => setVerify(e.target.value)} placeholder="npm test" spellCheck={false} />
+        </Field>
+        <Field label="Max attempts" error={errors.attempts} hint={verify.trim() ? "3 if left empty." : "1 if left empty."}>
+          <input className="input" type="number" min={1} max={MAX_ATTEMPTS} step={1} value={maxAttempts} onChange={(e) => { setMaxAttempts(e.target.value); clear("attempts"); }} placeholder={verify.trim() ? "3" : "1"} />
+        </Field>
+      </div>
       <ModalActions onCancel={onClose} onConfirm={create} confirm="Queue task" />
     </Modal>
   );
 }
 
 const MAX_DESCRIPTION = 4000;
+
+const validAttempts = (n: number) => Number.isInteger(n) && n >= 1 && n <= MAX_ATTEMPTS;
 
 /** One task in a panel on the right. Changes save as you type; the board stays usable beside it. */
 function TaskPanel({ board, task, onClose }: { board: Board; task: Task; onClose: () => void }) {
@@ -312,6 +341,10 @@ function TaskPanel({ board, task, onClose }: { board: Board; task: Task; onClose
   const [reviewing, setReviewing] = useState(false);
   const [title, setTitle] = useState(task.title);
   const [description, setDescription] = useState(task.description ?? "");
+  const [verify, setVerify] = useState(task.verify ?? "");
+  const [maxAttempts, setMaxAttempts] = useState(String(task.maxAttempts ?? 1));
+  const checking = board.live && task.status === "running" && !!task.note?.startsWith(CHECKING);
+  const checkFailed = !!task.reviewNote?.startsWith(CHECK_NOTE);
   const column = COLUMNS.find((c) => c.id === task.status);
   const ticketSource = task.ticket && state.integrations.find((i) => i.id === task.ticket?.integrationId);
   const update = (patch: TaskEdit) => board.update(task.id, patch);
@@ -370,7 +403,13 @@ function TaskPanel({ board, task, onClose }: { board: Board; task: Task; onClose
               ref={autosize}
             />
             {task.status === "running" && !board.live && <div className="bar"><span style={{ width: `${task.progress * 100}%` }} /></div>}
-            {board.live && task.status === "running" && <p className="dim small">{agents.find((a) => a.id === task.agentId)?.name ?? "The agent"} is working on it. It moves to In review when the agent answers.</p>}
+            {board.live && task.status === "running" && !checking && (
+              <p className="dim small">
+                {agents.find((a) => a.id === task.agentId)?.name ?? "The agent"} is working on it.{" "}
+                {task.verify ? <>When it answers, <code>{task.verify}</code> runs. The task moves to In review only if it passes.</> : "It moves to In review when the agent answers."}
+              </p>
+            )}
+            {checking && <p className="dim small">Running the check <code>{task.verify}</code> in the agent's sandbox.</p>}
             {board.live && task.status === "failed" && (
               <FailureCard
                 failure={explainFailure(task.note || "The task failed.")}
@@ -393,7 +432,7 @@ function TaskPanel({ board, task, onClose }: { board: Board; task: Task; onClose
               {tooLong && <span className="field-error" role="alert">Keep the description under {MAX_DESCRIPTION} characters; changes past that aren't saved.</span>}
             </div>
 
-            {board.live && task.result && (task.status === "review" || task.status === "done" || task.status === "failed") && (
+            {board.live && task.result && (task.status === "review" || task.status === "done" || task.status === "failed" || (task.status === "queued" && checkFailed)) && (
               <section>
                 <div className="faint small" style={{ marginBottom: 6 }}>What {agents.find((a) => a.id === task.agentId)?.name ?? "the agent"} said{task.note && task.status !== "failed" ? <> · {task.note}</> : null}</div>
                 <div className="task-result"><Markdown text={task.result} /></div>
@@ -417,8 +456,11 @@ function TaskPanel({ board, task, onClose }: { board: Board; task: Task; onClose
                 </div>
               </section>
             )}
-            {board.live && task.status === "queued" && task.reviewNote && (
+            {board.live && task.status === "queued" && task.reviewNote && !checkFailed && (
               <p className="dim small">Sent back with: “{task.reviewNote}”. The agent gets these notes when it picks the task up again.</p>
+            )}
+            {board.live && task.status === "queued" && checkFailed && (
+              <p className="dim small">The check failed. The agent gets its output when it picks the task up again.</p>
             )}
 
             <dl className="props">
@@ -433,6 +475,32 @@ function TaskPanel({ board, task, onClose }: { board: Board; task: Task; onClose
                 <select className="select" value={task.priority} onChange={(e) => update({ priority: e.target.value as Task["priority"] })}>
                   <option value="low">Low</option><option value="normal">Normal</option><option value="high">High</option>
                 </select>
+              </dd>
+              <dt>Check</dt>
+              <dd>
+                <input
+                  className="input mono"
+                  value={verify}
+                  aria-label="Check command"
+                  placeholder="npm test"
+                  spellCheck={false}
+                  onChange={(e) => { setVerify(e.target.value); update({ verify: e.target.value.trim() || undefined }); }}
+                />
+              </dd>
+              <dt>Attempts</dt>
+              <dd className="row" style={{ gap: 6 }}>
+                <span className="dim">{task.attempts ?? 0} /</span>
+                <input
+                  className="input"
+                  type="number"
+                  min={1}
+                  max={MAX_ATTEMPTS}
+                  step={1}
+                  style={{ width: 64 }}
+                  value={maxAttempts}
+                  aria-label="Max attempts"
+                  onChange={(e) => { setMaxAttempts(e.target.value); if (validAttempts(Number(e.target.value))) update({ maxAttempts: Number(e.target.value) }); }}
+                />
               </dd>
               <dt>Started</dt>
               <dd className="dim">{task.startedAt || "Not yet"}</dd>

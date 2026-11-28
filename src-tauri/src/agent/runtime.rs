@@ -244,6 +244,9 @@ fn sdk_event(e: Event) -> Event {
         Some("text") => "text",
         Some("tool") => "tool",
         Some("output") => "output",
+        // A run that stopped short (turn limit, budget, an error) didn't finish its work.
+        // Older runners send no `ok`: their results count as success.
+        Some("result") if v.get("ok").and_then(|o| o.as_bool()) == Some(false) => "error",
         Some("result") => "result",
         Some("policy") => "policy",
         Some("error") => "error",
@@ -322,6 +325,13 @@ mod sdk_tests {
         assert_eq!(ev(r#"{"t":"status","text":"groq is rate limiting; trying again in 12 s"}"#).kind, "status");
         assert_eq!(ev("plain words"), Event::output("plain words"));
         assert_eq!(ev(r#"{"t":"nope"}"#).kind, "output");
+        // A run that stopped at its limit is an error, keeping why; no `ok` still counts as done.
+        assert_eq!(
+            ev(r#"{"t":"result","ok":false,"text":"Stopped at its limit of 40 turns · 40 turns"}"#),
+            Event { kind: "error", text: "Stopped at its limit of 40 turns · 40 turns".into() }
+        );
+        assert_eq!(ev(r#"{"t":"result","ok":true,"text":"Done · 3 turns"}"#).kind, "result");
+        assert_eq!(ev(r#"{"t":"result","text":"Done · 3 turns"}"#).kind, "result");
         assert_eq!(ClaudeSdkRuntime.encode("hi\nthere"), b"{\"text\":\"hi\\nthere\",\"type\":\"message\"}\n".to_vec());
         assert!(ClaudeSdkRuntime.counts_turns() && !CommandRuntime.counts_turns());
     }
@@ -330,7 +340,7 @@ mod sdk_tests {
 /// An agent linked to a repository (#100) works inside it: it starts there, knows which
 /// repository and branch it's on, has KALYPSO's git helpers on its PATH, and git never stops
 /// to ask for a password. Without a repository it starts in /work.
-fn with_repo(mut env: Vec<String>, a: &AgentRecord) -> (Vec<String>, String) {
+pub(crate) fn with_repo(mut env: Vec<String>, a: &AgentRecord) -> (Vec<String>, String) {
     let Some(repo) = a.repo.as_deref() else { return (env, "/work".into()) };
     let dir = crate::repo::dir(repo);
     env.push(format!("KALYPSO_REPO={repo}"));

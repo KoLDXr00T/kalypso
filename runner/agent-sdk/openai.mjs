@@ -5,7 +5,8 @@
 //           KALYPSO_MODEL     the model name at that provider
 //           KALYPSO_TASK      the first task, KALYPSO_ROLE, KALYPSO_MAX_TURNS, KALYPSO_REPO*
 //   stdin   one JSON object per line: {"type":"message","text":"..."}
-//   stdout  one JSON event per line: {"t":"ready"|"text"|"tool"|"output"|"policy"|"result"|"error","text":...}
+//   stdout  one JSON event per line: {"t":"ready"|"text"|"tool"|"output"|"policy"|"result"|"error","text":...};
+//           "result" also has "ok": false when it stopped at its turn limit
 //
 // Model calls go through the KALYPSO gateway (socket or relay) with the sandbox's virtual key;
 // the provider's real key and base URL are gateway secrets and never enter the sandbox. Every
@@ -279,6 +280,8 @@ async function complete(payload) {
 async function work(task) {
   messages.push({ role: "user", content: task });
   let turns = 0;
+  // Set when the model stops on its own, before the turn limit.
+  let finished = false;
   const tokens = { in: 0, out: 0 };
   while (turns < MAX_TURNS) {
     turns++;
@@ -308,7 +311,7 @@ async function work(task) {
     messages.push({ role: "assistant", content: msg.content ?? "", ...(msg.tool_calls?.length ? { tool_calls: msg.tool_calls } : {}) });
     if (msg.content?.trim()) emit({ t: "text", text: msg.content.trim() });
     const calls = msg.tool_calls ?? [];
-    if (!calls.length) break;
+    if (!calls.length) { finished = true; break; }
     for (const call of calls) {
       const tool = byName[call.function?.name];
       let args = {};
@@ -345,7 +348,8 @@ async function work(task) {
   }
   save();
   const used = tokens.in || tokens.out ? ` · ${tokens.in.toLocaleString()} in, ${tokens.out.toLocaleString()} out tokens` : "";
-  emit({ t: "result", text: turns >= MAX_TURNS ? `Stopped at the limit of ${MAX_TURNS} turns${used}` : `Done · ${turns} turn${turns === 1 ? "" : "s"}${used}` });
+  // ok:false tells KALYPSO the work isn't finished, so the Board doesn't send it to review.
+  emit({ t: "result", ok: finished, text: finished ? `Done · ${turns} turn${turns === 1 ? "" : "s"}${used}` : `Stopped at its limit of ${MAX_TURNS} turns${used}` });
 }
 
 emit({ t: "ready", text: `${PROVIDER}/${MODEL} · ${TOOLS.length} tools` });

@@ -74,6 +74,11 @@ impl Supervisor {
         self.updates.subscribe()
     }
 
+    /// The sandbox engines its agents run on; the Board runs task checks there too.
+    pub fn runtime(&self) -> &Runtime {
+        &self.rt
+    }
+
     pub fn is_live(&self, agent_id: &str) -> bool {
         self.live.lock().unwrap().contains_key(agent_id)
     }
