@@ -14,6 +14,7 @@ import http from "node:http";
 import net from "node:net";
 import path from "node:path";
 import readline from "node:readline";
+import { openSession, transcript } from "./session.mjs";
 
 const SOCK = process.env.KALYPSO_GATEWAY_SOCK || "/run/kalypso/gateway/gateway.sock";
 const KEY_FILE = process.env.KALYPSO_GATEWAY_KEY_FILE || "/run/kalypso/secrets/KALYPSO_GATEWAY_KEY";
@@ -163,7 +164,9 @@ if (task) push(task);
 async function* messages() {
   for (;;) {
     while (queue.length) {
-      yield { type: "user", message: { role: "user", content: queue.shift() }, parent_tool_use_id: null, session_id: "" };
+      const text = queue.shift();
+      store.record([{ role: "user", text }]);
+      yield { type: "user", message: { role: "user", content: text }, parent_tool_use_id: null, session_id: "" };
     }
     if (closed) return;
     await new Promise((r) => (wake = r));
@@ -174,7 +177,13 @@ async function* messages() {
 // Resume the previous conversation after a restart, so a crash does not redo finished work.
 fs.mkdirSync(path.join(STATE, "home"), { recursive: true });
 const sessionFile = path.join(STATE, "session");
-const resume = fs.existsSync(sessionFile) ? fs.readFileSync(sessionFile, "utf8").trim() || undefined : undefined;
+const local = fs.existsSync(sessionFile) ? fs.readFileSync(sessionFile, "utf8").trim() || undefined : undefined;
+// KALYPSO keeps the conversation (#128). Resume the SDK's own session when it is the one KALYPSO
+// last saw (or KALYPSO has nothing yet); otherwise (a new sandbox, another runtime or model was
+// here) start fresh and carry on from KALYPSO's transcript.
+const store = await openSession(AGENT_ID, "claude-sdk");
+const resume = local && (!store.view || !store.view.messages.length || store.view.native_id === local) ? local : undefined;
+const earlier = resume ? "" : transcript(store.view);
 
 const maxTurns = Number(process.env.KALYPSO_MAX_TURNS) || undefined;
 const role = (process.env.KALYPSO_ROLE || "").trim();
@@ -195,6 +204,7 @@ const append = [
   "Never answer with a bare refusal. If you can't or shouldn't do something, say why in one sentence and what you can do instead, then keep helping: one thing you decline doesn't change how you answer anything else.",
   ...(repoNotes || []),
   role && `Your role: ${role}`,
+  earlier && `Your conversation so far, kept by KALYPSO; carry on from where it ends:\n\n${earlier}`,
 ]
   .filter(Boolean)
   .join("\n");
@@ -289,8 +299,16 @@ try {
       }
     } else if (m.type === "system" && m.subtype === "init") {
       fs.writeFileSync(sessionFile, m.session_id);
+      store.record([], { native_id: m.session_id, model: m.model });
       emit({ t: "ready", text: `${m.model} · ${m.tools.length} tools${resume ? " · resumed" : ""}` });
     } else if (m.type === "assistant") {
+      if (!m.parent_tool_use_id) {
+        const blocks = m.message.content ?? [];
+        const calls = blocks.filter((b) => b.type === "tool_use").map((b) => ({ id: b.id, name: b.name, input: b.input ?? {} }));
+        const said = blocks.filter((b) => b.type === "text").map((b) => b.text).join("\n");
+        const u = m.message.usage ?? {};
+        store.record([{ role: "assistant", text: said, ...(calls.length ? { tool_calls: calls } : {}), model: m.message.model ?? "", input_tokens: u.input_tokens ?? 0, output_tokens: u.output_tokens ?? 0 }]);
+      }
       for (const b of m.message.content ?? []) {
         if (b.type === "text" && b.text.trim()) emit({ t: "text", text: clip(b.text) });
         else if (b.type === "tool_use") emit({ t: "tool", text: summary(b.name, b.input) });
@@ -300,6 +318,7 @@ try {
       for (const b of m.message.content) {
         if (b.type !== "tool_result") continue;
         const text = typeof b.content === "string" ? b.content : (b.content ?? []).map((c) => c.text ?? "").join("\n");
+        if (!m.parent_tool_use_id) store.record([{ role: "tool", text: clip(text, 20000), tool_call_id: b.tool_use_id, is_error: !!b.is_error }]);
         if (text.trim()) emit({ t: "output", text: clip(text, 2000), error: !!b.is_error });
       }
     } else if (m.type === "result") {
@@ -319,5 +338,6 @@ try {
   fail(`The agent stopped: ${e?.message ?? e}`, 1);
 }
 // stdin closed: the conversation is over. How the last task went is in the result event.
+await store.flush();
 shim?.close();
 process.exit(0);

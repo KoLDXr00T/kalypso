@@ -940,3 +940,17 @@ pub async fn agent_new_conversation(s: State<'_, AppState>, ns: String, id: Stri
     ensure_ns(&s, &ns)?;
     agent::new_conversation(&s.db, &s.rt, &s.agents, &ns, &id).await
 }
+
+/// The agent's current session (#128): how long it is, and how full the model's context was.
+#[tauri::command]
+pub fn agent_session(s: State<'_, AppState>, ns: String, id: String) -> Result<Option<agent::session::AgentSession>> {
+    ensure_ns(&s, &ns)?;
+    agent::session::info(&s.db, &ns, &id)
+}
+
+/// Start an agent on a new session that carries on from another agent's conversation.
+#[tauri::command]
+pub async fn agent_continue_from(s: State<'_, AppState>, ns: String, id: String, from: String) -> Result<AgentRecord> {
+    ensure_ns(&s, &ns)?;
+    agent::continue_from(&s.db, &s.rt, &s.agents, &ns, &id, &from).await
+}
