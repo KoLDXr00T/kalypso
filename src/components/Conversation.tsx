@@ -260,14 +260,23 @@ function toTurns(items: Item[]): Turn[] {
 const reduceMotion = () => matchMedia("(prefers-reduced-motion: reduce)").matches || !!document.querySelector(".reduce-motion");
 
 /** Text that has just arrived flows out over about a second, word by word, instead of appearing at once. */
+/** The longest a reply takes to type itself out: after this the whole text shows, whatever happens. */
+const REVEAL_MAX_MS = 1500;
+
 function Reveal({ text, animate }: { text: string; animate: boolean }) {
   const [shown, setShown] = useState(() => (animate && !reduceMotion() ? 0 : text.length));
+  // A timer, not animation frames: WebKitGTK without GPU acceleration can stop delivering frames,
+  // which left replies cut off mid-sentence. The deadline below shows everything regardless.
   useEffect(() => {
     if (shown >= text.length) return;
     const step = Math.max(3, Math.ceil(text.length / 55));
-    const id = requestAnimationFrame(() => setShown((n) => Math.min(text.length, n + step)));
-    return () => cancelAnimationFrame(id);
+    const id = window.setTimeout(() => setShown((n) => Math.min(text.length, n + step)), 16);
+    return () => window.clearTimeout(id);
   }, [shown, text]);
+  useEffect(() => {
+    const id = window.setTimeout(() => setShown(text.length), REVEAL_MAX_MS);
+    return () => window.clearTimeout(id);
+  }, [text]);
   if (shown >= text.length) return <Markdown text={text} />;
   const cut = text.lastIndexOf(" ", shown);
   return <Markdown text={text.slice(0, cut > 0 ? cut : shown)} />;
