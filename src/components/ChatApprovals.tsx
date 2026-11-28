@@ -3,6 +3,7 @@ import { Hand } from "lucide-react";
 import { api, errorMessage, isLive, onPolicyApproval, onPolicySettled } from "../backend";
 import type { ApprovalRequest } from "../bindings/ApprovalRequest";
 import { useToast } from "../store";
+import { SecretRequestForm, secretAsked } from "./SecretRequest";
 
 /**
  * Approvals inside the conversation (#90): when any agent hits an "Ask me" rule while you're in
@@ -33,7 +34,9 @@ export function ChatApprovals({ ns }: { ns: string }) {
 
   return (
     <div className="chat-approvals" aria-live="polite">
-      {queue.map((r) => (
+      {queue.map((r) => secretAsked(r) ? (
+        <div key={r.id} className="chat-approval"><SecretRequestForm r={r} onDone={() => setQueue((q) => q.filter((x) => x.id !== r.id))} /></div>
+      ) : (
         <div key={r.id} className="chat-approval" role="alertdialog" aria-labelledby={`ap-${r.id}`}>
           <div className="chat-approval-head">
             <span className="chat-approval-icon" aria-hidden="true"><Hand size={14} /></span>

@@ -182,11 +182,14 @@ pub struct ChatSettings {
     pub stop_when_done: bool,
     /// Give the master agent its memory, and let it save new memories.
     pub memory: bool,
+    /// What the master agent may do to KALYPSO's setup with `kx` (#146): "full", "read" (look,
+    /// never change) or "off". Its crew and plans don't depend on this.
+    pub manage: String,
 }
 
 impl Default for ChatSettings {
     fn default() -> Self {
-        Self { instructions: String::new(), style: "balanced".into(), stop_when_done: true, memory: true }
+        Self { instructions: String::new(), style: "balanced".into(), stop_when_done: true, memory: true, manage: "full".into() }
     }
 }
 
@@ -201,6 +204,9 @@ pub fn chat_settings(db: &Db, ns: &str) -> Result<ChatSettings> {
 pub fn set_chat_settings(db: &Db, ns: &str, s: ChatSettings) -> Result<ChatSettings> {
     if !["balanced", "concise", "detailed"].contains(&s.style.as_str()) {
         return Err(KalypsoError::Invalid(format!("unknown reply style {}", s.style)));
+    }
+    if !["full", "read", "off"].contains(&s.manage.as_str()) {
+        return Err(KalypsoError::Invalid(format!("unknown management setting {}", s.manage)));
     }
     if s.instructions.len() > MAX_PROMPT {
         return Err(KalypsoError::Invalid(format!("instructions are at most {MAX_PROMPT} characters")));
@@ -397,7 +403,13 @@ mod tests {
         set_chat_settings(
             &db,
             "work",
-            ChatSettings { instructions: "Answer in French.".into(), style: "concise".into(), stop_when_done: false, memory: true },
+            ChatSettings {
+                instructions: "Answer in French.".into(),
+                style: "concise".into(),
+                stop_when_done: false,
+                memory: true,
+                manage: "full".into(),
+            },
         )
         .unwrap();
         remember(&db, "work", "The main repo is acme/platform", "you").unwrap();

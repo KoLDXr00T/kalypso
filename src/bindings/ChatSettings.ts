@@ -16,4 +16,9 @@ stop_when_done: boolean,
 /**
  * Give the master agent its memory, and let it save new memories.
  */
-memory: boolean, };
+memory: boolean, 
+/**
+ * What the master agent may do to KALYPSO's setup with `kx` (#146): "full", "read" (look,
+ * never change) or "off". Its crew and plans don't depend on this.
+ */
+manage: string, };

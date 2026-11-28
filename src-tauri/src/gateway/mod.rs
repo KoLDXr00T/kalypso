@@ -37,6 +37,7 @@ use pricing::Pricing;
 
 pub mod agents;
 pub mod git;
+pub mod kx;
 pub mod secrets;
 pub mod tasks;
 pub use secrets::{Grants, SecretGrant};
@@ -352,7 +353,13 @@ pub struct Gateway {
     pub(crate) agents: OnceLock<Arc<crate::agent::supervisor::Supervisor>>,
     /// The Board, for the master agent's plans and tasks (`tasks`, #89).
     pub(crate) board: OnceLock<Arc<crate::task::Board>>,
+    /// Closes what the app window holds open on a sandbox (port forwards, terminals) when
+    /// kalypso stops or deletes it (`kx`, #146).
+    sandbox_gone: OnceLock<SandboxGone>,
 }
+
+/// Called with (namespace, sandbox id) after a sandbox is stopped or deleted.
+pub type SandboxGone = Box<dyn Fn(&str, &str) + Send + Sync>;
 
 /// Secrets shorter than this aren't looked for: too likely to match ordinary text.
 const MIN_SECRET: usize = 6;
@@ -458,6 +465,7 @@ impl Gateway {
             github: OnceLock::new(),
             agents: OnceLock::new(),
             board: OnceLock::new(),
+            sandbox_gone: OnceLock::new(),
         })
     }
 
@@ -498,6 +506,16 @@ impl Gateway {
 
     pub fn set_board(&self, board: Arc<crate::task::Board>) {
         let _ = self.board.set(board);
+    }
+
+    pub fn set_sandbox_gone(&self, f: SandboxGone) {
+        let _ = self.sandbox_gone.set(f);
+    }
+
+    pub(crate) fn sandbox_gone(&self, ns: &str, id: &str) {
+        if let Some(f) = self.sandbox_gone.get() {
+            f(ns, id);
+        }
     }
 
     pub fn set_runtime(&self, rt: crate::sandbox::Runtime) {
@@ -572,6 +590,8 @@ impl Gateway {
             .route("/_kalypso/tasks/{id}/{action}", post(tasks::act))
             .route("/_kalypso/memory", get(agents::memories).post(agents::remember))
             .route("/_kalypso/memory/{id}", post(agents::update_memory).delete(agents::forget_memory))
+            .route("/_kalypso/kx", get(kx::actions))
+            .route("/_kalypso/kx/{action}", post(kx::run))
             .layer(DefaultBodyLimit::max(64 << 10))
             .with_state(self.clone())
             .merge(self.router())

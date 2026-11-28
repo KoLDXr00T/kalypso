@@ -66,12 +66,12 @@ pub(super) fn caller(gw: &Gateway, headers: &HeaderMap) -> Result<(AgentRecord, 
 
 /// The namespace's agent called `name`, never the master itself.
 #[allow(clippy::result_large_err)]
-fn worker(gw: &Gateway, me: &AgentRecord, name: &str) -> Result<AgentRecord, Response> {
+pub(super) fn worker(gw: &Gateway, me: &AgentRecord, name: &str) -> Result<AgentRecord, Response> {
     match agent::list(&gw.db, &me.ns) {
         Ok(all) => all
             .into_iter()
             .find(|a| a.name == name && !a.master)
-            .ok_or_else(|| fail(StatusCode::NOT_FOUND, format!("there is no agent called {name}. See them with: kx-agent list"))),
+            .ok_or_else(|| fail(StatusCode::NOT_FOUND, format!("there is no agent called {name}. See them with: kx agent list"))),
         Err(e) => Err(error(e)),
     }
 }
@@ -290,11 +290,12 @@ pub async fn remove(State(gw): State<Arc<Gateway>>, headers: HeaderMap, Path(nam
         Ok(a) => a,
         Err(r) => return r,
     };
-    let _ = gw.db.audit(Some(&me.ns), &me.name, "master.agent.delete", &name);
-    if let Err(e) = sup.stop(&me.ns, &a.id, "deleted").await {
-        return error(e);
+    // Deleting asks the user first (#146): its conversation and runs go with it.
+    if let Err(r) = super::kx::ask(&gw, &me, &format!("delete agent {name}"), "it stops, and its conversation and runs are removed").await {
+        return r;
     }
-    match agent::delete(&gw.db, &me.ns, &a.id) {
+    let _ = gw.db.audit(Some(&me.ns), &me.name, "master.agent.delete", &name);
+    match crate::store::acting_as(&me.name, crate::ops::agent_delete(&gw.db, &sup, &me.ns, &a.id)).await {
         Ok(()) => {
             sup.announce(&me.ns, &a.id);
             Json(json!({ "deleted": name })).into_response()

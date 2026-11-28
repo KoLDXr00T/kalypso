@@ -4,6 +4,7 @@ import { Hand } from "lucide-react";
 import { api, errorMessage, isLive, onPolicyApproval, onPolicySettled } from "../backend";
 import type { ApprovalRequest } from "../bindings/ApprovalRequest";
 import { useStore, useToast } from "../store";
+import { SecretRequestForm, secretAsked } from "./SecretRequest";
 
 /** Tool calls held by an "Ask me" policy, answered from anywhere in the app. */
 export function ApprovalPrompt() {
@@ -34,6 +35,15 @@ export function ApprovalPrompt() {
       .catch((e) => toast(errorMessage(e), "err"))
       .finally(() => { setQueue((q) => q.filter((x) => x.id !== req.id)); setRemember(false); });
   };
+
+  if (secretAsked(req)) {
+    return createPortal(
+      <div className="approval" role="alertdialog" aria-label="Add a secret">
+        <SecretRequestForm r={req} onDone={() => setQueue((q) => q.filter((x) => x.id !== req.id))} />
+      </div>,
+      document.body,
+    );
+  }
 
   return createPortal(
     <div className="approval" role="alertdialog" aria-labelledby="approval-title">

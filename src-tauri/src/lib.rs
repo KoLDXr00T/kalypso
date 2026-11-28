@@ -12,6 +12,7 @@ pub mod github;
 pub mod ipc;
 pub mod mcp;
 pub mod ns;
+pub mod ops;
 pub mod policy;
 pub mod prompts;
 pub mod providers;
@@ -274,6 +275,16 @@ pub fn run() {
         // The master agent manages the others through the gateway.
         gw.set_agents(agents.clone());
         gw.set_board(board.clone());
+        {
+            // kalypso stopping or deleting a sandbox (`kx`) closes what the window holds on it.
+            let app = app.handle().clone();
+            gw.set_sandbox_gone(Box::new(move |ns, id| {
+                if let Some(s) = app.try_state::<ipc::AppState>() {
+                    s.forwards.close_sandbox(id);
+                    s.terminals.close_sandbox(ns, id);
+                }
+            }));
+        }
         events::spawn_agent_events(app.handle().clone(), agents.clone(), gw.subscribe_blocks());
         // Store upkeep (#130): a daily backup and the retention clean-up, checked hourly.
         {

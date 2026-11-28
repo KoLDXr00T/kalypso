@@ -97,7 +97,7 @@ impl Vault {
 
     /// Create or replace a secret. Keys are upper-snake-case, unique per namespace.
     pub fn set(&self, db: &Db, ns: &str, key: &str, value: &str, scope: &str) -> Result<SecretMeta> {
-        if key.is_empty() || !key.chars().all(|ch| ch.is_ascii_uppercase() || ch.is_ascii_digit() || ch == '_') {
+        if !valid_key(key) {
             return Err(KalypsoError::Invalid("secret keys use A-Z, 0-9 and _".into()));
         }
         if value.is_empty() {
@@ -276,6 +276,11 @@ fn random_key() -> [u8; 32] {
     let mut k = [0u8; 32];
     OsRng.fill_bytes(&mut k);
     k
+}
+
+/// Secret names use A-Z, 0-9 and _.
+pub fn valid_key(key: &str) -> bool {
+    !key.is_empty() && key.chars().all(|ch| ch.is_ascii_uppercase() || ch.is_ascii_digit() || ch == '_')
 }
 
 pub fn new_id(prefix: &str) -> String {

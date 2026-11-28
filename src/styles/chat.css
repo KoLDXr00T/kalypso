@@ -257,3 +257,4 @@
 .chat-top-who { min-width: 0; max-width: calc(50% - 160px); overflow: hidden; }
 .chat-top-who .chat-head-sub { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .chat-top .chat-model { max-width: calc(50% - 60px); overflow: hidden; }
+.secret-request { display: flex; flex-direction: column; gap: 10px; }

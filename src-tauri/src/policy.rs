@@ -773,6 +773,20 @@ impl Default for Approvals {
     }
 }
 
+struct Settle<'a> {
+    approvals: &'a Approvals,
+    id: String,
+}
+
+impl Drop for Settle<'_> {
+    fn drop(&mut self) {
+        if let Ok(mut pending) = self.approvals.pending.lock() {
+            pending.remove(&self.id);
+        }
+        let _ = self.approvals.settled.send(std::mem::take(&mut self.id));
+    }
+}
+
 impl Approvals {
     pub fn subscribe(&self) -> tokio::sync::broadcast::Receiver<ApprovalRequest> {
         self.events.subscribe()
@@ -788,15 +802,15 @@ impl Approvals {
         let (tx, rx) = tokio::sync::oneshot::channel();
         let id = req.id.clone();
         self.pending.lock().unwrap().insert(id.clone(), (req.clone(), tx));
+        // Settled however the wait ends, including when the asker gives up (its request was
+        // dropped), so no card is left waiting for an answer nobody will use.
+        let _settle = Settle { approvals: self, id };
         let _ = self.events.send(req);
-        let answer = match tokio::time::timeout(timeout, rx).await {
+        match tokio::time::timeout(timeout, rx).await {
             Ok(Ok(a)) => a,
             // Dropped (shutdown) counts as no answer.
             Ok(Err(_)) | Err(_) => Answer::TimedOut,
-        };
-        self.pending.lock().unwrap().remove(&id);
-        let _ = self.settled.send(id);
-        answer
+        }
     }
 
     pub fn pending(&self, ns: &str) -> Vec<ApprovalRequest> {

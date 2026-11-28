@@ -9,6 +9,17 @@ use ts_rs::TS;
 
 use crate::error::{KalypsoError, Result};
 
+tokio::task_local! {
+    static ACTING: String;
+}
+
+/// Run `f` on the user's behalf as `actor`: the audit log names `actor` for everything the
+/// shared services do in it. kalypso's `kx` routes run through this, so a change it makes
+/// through the same functions the app uses is recorded as kalypso's.
+pub async fn acting_as<F: std::future::Future>(actor: &str, f: F) -> F::Output {
+    ACTING.scope(actor.to_string(), f).await
+}
+
 /// Migrations run in order; `PRAGMA user_version` records how many have been applied.
 const MIGRATIONS: &[&str] = &[
     include_str!("migrations/0001_init.sql"),
@@ -116,7 +127,11 @@ impl Db {
         })
     }
 
+    /// Record an action. Inside [`acting_as`], actions the services record as the user's are
+    /// recorded under the one acting for them (kalypso's `kx`, #146).
     pub fn audit(&self, ns: Option<&str>, actor: &str, action: &str, target: &str) -> Result<()> {
+        let on_behalf = if actor == "user" { ACTING.try_with(|a| a.clone()).ok() } else { None };
+        let actor = on_behalf.as_deref().unwrap_or(actor);
         self.with(|c| {
             c.execute("INSERT INTO audit_log (ns, actor, action, target) VALUES (?1, ?2, ?3, ?4)", (ns, actor, action, target))?;
             Ok(())
