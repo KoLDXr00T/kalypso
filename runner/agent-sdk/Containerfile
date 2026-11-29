@@ -10,7 +10,7 @@ RUN apt-get update \
 WORKDIR /opt/kalypso/runner
 COPY package.json package-lock.json ./
 RUN npm ci --omit=dev --no-audit --no-fund && npm cache clean --force
-COPY runner.mjs openai.mjs kx-secret.mjs kx-agent.mjs session.mjs ./
+COPY runner.mjs openai.mjs kx-secret.mjs kx-agent.mjs session.mjs context.mjs ./
 RUN ln -s /opt/kalypso/runner/kx-secret.mjs /usr/local/bin/kx-secret && ln -s /opt/kalypso/runner/kx-agent.mjs /usr/local/bin/kx-agent && ln -s /opt/kalypso/runner/kx-agent.mjs /usr/local/bin/kx && chmod 755 kx-secret.mjs kx-agent.mjs
 
 LABEL org.opencontainers.image.title="KALYPSO agent runner" \
