@@ -640,28 +640,44 @@ pub fn chat_settings_set(
     crate::prompts::set_chat_settings(&s.db, &ns, settings)
 }
 
+/// Memories for the Memory page (#129): all of them, narrowed by scope, agent or a search.
 #[tauri::command]
-pub fn memory_list(s: State<'_, AppState>, ns: String) -> Result<Vec<crate::prompts::Memory>> {
+pub fn memory_list(
+    s: State<'_, AppState>,
+    ns: String,
+    scope: Option<String>,
+    agent: Option<String>,
+    query: Option<String>,
+) -> Result<Vec<crate::memory::Memory>> {
     ensure_ns(&s, &ns)?;
-    crate::prompts::memories(&s.db, &ns)
+    use crate::memory::Viewer;
+    let found = match query.as_deref().map(str::trim).filter(|q| !q.is_empty()) {
+        Some(q) => crate::memory::recall(&s.db, &ns, Viewer::User, q, 50)?,
+        None => crate::memory::list(&s.db, &ns, Viewer::User, None, None)?,
+    };
+    Ok(found
+        .into_iter()
+        .filter(|m| scope.as_deref().is_none_or(|sc| m.scope == sc) && agent.as_deref().is_none_or(|a| m.agent_id.as_deref() == Some(a)))
+        .collect())
+}
+
+/// A memory you add, shared by every agent in the namespace.
+#[tauri::command]
+pub fn memory_add(s: State<'_, AppState>, ns: String, text: String, about: Option<String>) -> Result<crate::memory::Memory> {
+    ensure_ns(&s, &ns)?;
+    Ok(crate::memory::remember(&s.db, &ns, None, &text, about.as_deref(), false)?.memory)
 }
 
 #[tauri::command]
-pub fn memory_add(s: State<'_, AppState>, ns: String, text: String) -> Result<crate::prompts::Memory> {
+pub fn memory_edit(s: State<'_, AppState>, ns: String, id: String, text: String, about: Option<String>) -> Result<crate::memory::Memory> {
     ensure_ns(&s, &ns)?;
-    crate::prompts::remember(&s.db, &ns, &text, "you")
-}
-
-#[tauri::command]
-pub fn memory_edit(s: State<'_, AppState>, ns: String, id: String, text: String) -> Result<()> {
-    ensure_ns(&s, &ns)?;
-    crate::prompts::edit_memory(&s.db, &ns, &id, &text)
+    crate::memory::edit(&s.db, &ns, crate::memory::Viewer::User, &id, &text, about.as_deref(), "user")
 }
 
 #[tauri::command]
 pub fn memory_delete(s: State<'_, AppState>, ns: String, id: String) -> Result<()> {
     ensure_ns(&s, &ns)?;
-    crate::prompts::forget(&s.db, &ns, &id, "user")
+    crate::memory::forget(&s.db, &ns, crate::memory::Viewer::User, &id, "user")
 }
 
 #[tauri::command]

@@ -12,6 +12,7 @@ pub mod gateway;
 pub mod github;
 pub mod ipc;
 pub mod mcp;
+pub mod memory;
 pub mod ns;
 pub mod ops;
 pub mod policy;

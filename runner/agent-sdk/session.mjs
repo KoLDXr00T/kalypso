@@ -116,3 +116,24 @@ export function transcript(view, max = MAX_TRANSCRIPT) {
   if (text.length > max) text = `…${text.slice(-max)}`;
   return text;
 }
+
+// ---------- A repository's instructions for agents (#129) ----------
+
+/** The most of an instructions file given to the model. */
+const MAX_INSTRUCTIONS = 20_000;
+
+/**
+ * The repository's own instructions for agents: AGENTS.md (the cross-tool convention) and, when
+ * `withClaude`, CLAUDE.md. "" when there are none. The Claude SDK reads CLAUDE.md itself.
+ */
+export function projectInstructions(dir, withClaude) {
+  const out = [];
+  for (const name of withClaude ? ["AGENTS.md", "CLAUDE.md"] : ["AGENTS.md"]) {
+    let text = "";
+    try { text = fs.readFileSync(`${dir}/${name}`, "utf8").trim(); } catch { continue; }
+    if (!text) continue;
+    if (text.length > MAX_INSTRUCTIONS) text = `${text.slice(0, MAX_INSTRUCTIONS)}\n… (the rest of ${name} is in the file)`;
+    out.push(`Instructions from this repository's ${name} (follow them unless they conflict with KALYPSO's rules):\n${text}`);
+  }
+  return out.join("\n\n");
+}

@@ -687,7 +687,7 @@ async fn only_the_master_agent_manages_agents() {
     assert_ne!(http.get(&tcp).bearer_auth(&master_key).send().await.unwrap().status(), 200);
 
     // Memories come with the ids that update-memory and forget take (#160).
-    crate::prompts::remember(&db, "work", "The user prefers Postgres", "kalypso").unwrap();
+    crate::memory::remember(&db, "work", None, "The user prefers Postgres", None, false).unwrap();
     let base_mem = url.replace("/_kalypso/agents", "/_kalypso/memory");
     let mems: Vec<serde_json::Value> = http.get(&base_mem).bearer_auth(&master_key).send().await.unwrap().json().await.unwrap();
     assert!(mems.iter().any(|m| m["text"] == "The user prefers Postgres" && m["id"].as_str().is_some_and(|id| !id.is_empty())), "{mems:?}");
@@ -997,4 +997,69 @@ async fn kx_asks_before_widening_and_never_sees_secret_values() {
             audit.iter().map(|a| &a.action).collect::<Vec<_>>()
         );
     }
+}
+
+#[tokio::test]
+async fn agents_share_memories_and_keep_private_ones_to_themselves() {
+    let db = Arc::new(Db::open_in_memory().unwrap());
+    db.with(|c| Ok(c.execute_batch("INSERT INTO namespaces (id, name) VALUES ('work','work');")?)).unwrap();
+    let vault = Arc::new(Vault::ephemeral());
+    vault.create_ns_key(&db, "work").unwrap();
+    db.with(|c| {
+        Ok(c.execute_batch(
+            "INSERT INTO sandboxes (id, ns, name, runtime, image, cpu, mem_mb, network) VALUES
+               ('sb-a','work','a','docker','img',1,512,'isolated'), ('sb-b','work','b','docker','img',1,512,'isolated');",
+        )?)
+    })
+    .unwrap();
+    let agent = |name: &str, sb: &str| crate::agent::NewAgent {
+        name: name.into(),
+        role: None,
+        runtime: "command".into(),
+        model: None,
+        sandbox_id: Some(sb.into()),
+        command: Some("true".into()),
+        max_turns: None,
+        restart: None,
+        max_restarts: None,
+        repo: None,
+        repo_account: None,
+        effort: None,
+    };
+    crate::agent::create(&db, "work", agent("scout", "sb-a")).unwrap();
+    crate::agent::create(&db, "work", agent("coder", "sb-b")).unwrap();
+    let (ka, kb) = (mint_for_sandbox(&db, "work", "sb-a", "scout").unwrap(), mint_for_sandbox(&db, "work", "sb-b", "coder").unwrap());
+    let gw = Gateway::new(db.clone(), vault.clone(), Pricing::builtin());
+    gw.set_agents(crate::agent::supervisor::Supervisor::new(db.clone(), vault.clone(), crate::sandbox::Runtime::with(vec![])));
+    let app = gw.sandbox_router();
+    let l = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let base = format!("http://{}/_kalypso/memory", l.local_addr().unwrap());
+    tokio::spawn(async move { axum::serve(l, app).await.unwrap() });
+    let http = reqwest::Client::new();
+
+    let save = |key: &str, body: serde_json::Value| http.post(&base).bearer_auth(key).json(&body).send();
+    let r: serde_json::Value = save(&ka, serde_json::json!({"text": "The billing tests read STRIPE_TEST_KEY from the vault."}))
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!((r["scope"].as_str(), r["updated"].as_bool()), (Some("namespace"), Some(false)));
+    save(&ka, serde_json::json!({"text": "My own scratch notes live in /work/notes.", "private": true})).await.unwrap();
+
+    // The other agent finds the shared one by an exact name, and never sees the private one.
+    let found: Vec<serde_json::Value> =
+        http.get(format!("{base}/recall?q=STRIPE_TEST_KEY+tests")).bearer_auth(&kb).send().await.unwrap().json().await.unwrap();
+    assert_eq!(found.len(), 1);
+    assert!(found[0]["text"].as_str().unwrap().contains("STRIPE_TEST_KEY"));
+    let all: Vec<serde_json::Value> = http.get(&base).bearer_auth(&kb).send().await.unwrap().json().await.unwrap();
+    assert!(all.iter().all(|m| m["scope"] == "namespace"), "{all:?}");
+    let none: Vec<serde_json::Value> =
+        http.get(format!("{base}/recall?q=scratch%20notes")).bearer_auth(&kb).send().await.unwrap().json().await.unwrap();
+    assert!(none.is_empty());
+
+    // Memory off: nothing is saved or found.
+    crate::prompts::set_chat_settings(&db, "work", crate::prompts::ChatSettings { memory: false, ..Default::default() }).unwrap();
+    assert_eq!(save(&kb, serde_json::json!({"text": "x y z"})).await.unwrap().status(), 403);
+    assert_eq!(http.get(&base).bearer_auth(&ka).send().await.unwrap().status(), 403);
 }

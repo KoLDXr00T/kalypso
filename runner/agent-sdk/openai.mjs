@@ -17,7 +17,7 @@ import http from "node:http";
 import path from "node:path";
 import readline from "node:readline";
 import { spawn, spawnSync } from "node:child_process";
-import { fromOpenAI, openSession, toOpenAI } from "./session.mjs";
+import { fromOpenAI, openSession, projectInstructions, toOpenAI } from "./session.mjs";
 
 const SOCK = process.env.KALYPSO_GATEWAY_SOCK || "/run/kalypso/gateway/gateway.sock";
 const KEY_FILE = process.env.KALYPSO_GATEWAY_KEY_FILE || "/run/kalypso/secrets/KALYPSO_GATEWAY_KEY";
@@ -309,6 +309,7 @@ const system = [
   "Work step by step, check your results (run the tests), and finish with a short summary of what you did.",
   skills.length && `Skills you have. When a task matches one, read its file with read_file first and follow it:\n${skills.map((k) => `- ${k.name}: ${k.description} (${k.file})`).join("\n")}`,
   role && `Your role: ${role}`,
+  projectInstructions(WORK, true),
 ].filter(Boolean).join("\n");
 
 fs.mkdirSync(STATE, { recursive: true });

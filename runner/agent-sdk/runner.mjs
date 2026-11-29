@@ -14,7 +14,7 @@ import http from "node:http";
 import net from "node:net";
 import path from "node:path";
 import readline from "node:readline";
-import { openSession, transcript } from "./session.mjs";
+import { openSession, projectInstructions, transcript } from "./session.mjs";
 
 const SOCK = process.env.KALYPSO_GATEWAY_SOCK || "/run/kalypso/gateway/gateway.sock";
 const KEY_FILE = process.env.KALYPSO_GATEWAY_KEY_FILE || "/run/kalypso/secrets/KALYPSO_GATEWAY_KEY";
@@ -228,6 +228,8 @@ const append = [
   "Never answer with a bare refusal. If you can't or shouldn't do something, say why in one sentence and what you can do instead, then keep helping: one thing you decline doesn't change how you answer anything else.",
   ...(repoNotes || []),
   role && `Your role: ${role}`,
+  // The SDK reads CLAUDE.md from the working directory itself; AGENTS.md comes from here.
+  projectInstructions(workDir, false),
   earlier && `Your conversation so far, kept by KALYPSO; carry on from where it ends:\n\n${earlier}`,
 ]
   .filter(Boolean)

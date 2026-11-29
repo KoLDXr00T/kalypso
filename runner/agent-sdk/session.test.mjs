@@ -39,3 +39,17 @@ test("a transcript keeps the newest part when it's long", () => {
   assert.ok(transcript(view, 30).startsWith("…"));
   assert.equal(transcript(null), "");
 });
+
+test("a repository's AGENTS.md and CLAUDE.md reach the prompt", async () => {
+  const { projectInstructions } = await import("./session.mjs");
+  const fs = await import("node:fs");
+  const os = await import("node:os");
+  const dir = fs.mkdtempSync(`${os.tmpdir()}/kx-repo-`);
+  assert.equal(projectInstructions(dir, true), "");
+  fs.writeFileSync(`${dir}/AGENTS.md`, "Use pnpm, never npm.\n");
+  fs.writeFileSync(`${dir}/CLAUDE.md`, "Run make check before committing.\n");
+  const both = projectInstructions(dir, true);
+  assert.match(both, /AGENTS\.md[^]*Use pnpm, never npm\.[^]*CLAUDE\.md[^]*make check/);
+  assert.doesNotMatch(projectInstructions(dir, false), /CLAUDE/, "the Claude SDK reads CLAUDE.md itself");
+  fs.rmSync(dir, { recursive: true });
+});

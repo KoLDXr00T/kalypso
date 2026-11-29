@@ -272,6 +272,15 @@ Every decision except a silent allow goes to `policy_events`, which feeds the en
 
 Deleting a default is respected. Spend and runaway runs are handled by budgets (§4.14).
 
+### 4.12a Agent memory (#129)
+- **Store:** `memories` (migration 0029 adds `scope`, `agent_id`, `abstract`, `updated_at`, `recalled`) with an FTS5 index (`memories_fts`, porter stemming) kept current by triggers (`src-tauri/src/memory.rs`).
+- **Scopes:** `namespace` memories are shared by every agent in the namespace. `agent` memories (`--private`) stay with the agent that saved them, and other agents can neither see nor change them. The user sees and edits all of them on the **Memory** page.
+- **Small at start:** a run isn't given every memory. Its prompt gets the instructions and an index of up to 30 one-line abstracts with ids (at most 3,000 characters): those matching the agent's role and first task first (BM25), then the most recalled and most recent. The agent reads one in full with `kx memory recall ID`, or searches with `kx memory recall "words"`.
+- **Recall:** BM25 over text and abstract. It finds exact identifiers and paths (`STRIPE_TEST_KEY`) and word forms (deploys → deploy). Semantic search with a local embedding model, merged with BM25, is the next step.
+- **Clean writes:** saving something whose words mostly match a memory the agent can see in the same scope (70% or more) updates that memory instead of adding a near-copy. Every change is audited.
+- **Routes:** `/_kalypso/memory` (list, save), `/_kalypso/memory/recall?q=`, `/_kalypso/memory/{id}` (update, forget). They're served on the sandbox socket to any agent. The agent is identified by its sandbox key and, when several share a sandbox, the `x-kalypso-agent` header the CLI sends. Chat settings → Memory turns memory off for every agent.
+- **A repository's own instructions:** `AGENTS.md` reaches the prompt on both runtimes. `CLAUDE.md` is read by the Claude SDK itself, and the OpenAI-compatible runner adds it too.
+
 ### 4.13 Integrations and brains
 An integration connects an outside tool to a namespace. It always reaches agents **as an MCP server**, so it reuses the access model of §4.7.
 

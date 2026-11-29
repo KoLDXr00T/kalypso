@@ -592,6 +592,7 @@ impl Gateway {
             .route("/_kalypso/tasks/{id}/log", get(tasks::task_log))
             .route("/_kalypso/tasks/{id}/{action}", post(tasks::act))
             .route("/_kalypso/memory", get(agents::memories).post(agents::remember))
+            .route("/_kalypso/memory/recall", get(agents::recall))
             .route("/_kalypso/memory/{id}", post(agents::update_memory).delete(agents::forget_memory))
             .route("/_kalypso/kx", get(kx::actions))
             .route("/_kalypso/kx/{action}", post(kx::run))

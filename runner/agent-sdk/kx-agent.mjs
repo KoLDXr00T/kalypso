@@ -34,7 +34,10 @@ const USAGE = `usage:
   kx-agent wait NAME [--timeout SECONDS]
   kx-agent log NAME [--limit N]
   kx-agent start NAME | stop NAME | delete NAME
-  kx-agent remember "a lasting fact"            save to your memory (if the user allows it)
+  kx memory recall ID | "words"                 read a memory in full, or search them
+  kx memory remember "a lasting fact" [--private] [--about "one line"]
+                                                save to memory (shared unless --private); nearly the same updates it
+  kx-agent remember "a lasting fact"            the same as kx memory remember
   kx-agent update-memory ID "corrected fact"    change one
   kx-agent forget ID                            remove one
   kx-agent memories                             what you remember, with IDs
@@ -81,6 +84,11 @@ const args = process.argv.slice(2);
 let cmd = args.shift();
 // `kx agent list` is `kx-agent list`.
 if (cmd === "agent") cmd = args.shift();
+// `kx memory remember …` is `kx-agent remember …` (#129).
+if (cmd === "memory") {
+  const verb = args.shift();
+  cmd = { list: "memories", recall: "recall", remember: "remember", update: "update-memory", forget: "forget" }[verb] ?? die(`kx memory has no "${verb ?? ""}": use list, recall, remember, update or forget`);
+}
 if (!cmd || cmd === "-h" || cmd === "--help" || cmd === "help") {
   process.stdout.write((PROG === "kx" ? `${KX_USAGE}\n\ncrew and plans (kx agent ... or kx-agent ...):\n${USAGE}` : USAGE) + "\n");
   process.exit(cmd ? 0 : 2);
@@ -91,7 +99,9 @@ function parse(rest) {
   const pos = [];
   const flags = {};
   for (let i = 0; i < rest.length; i++) {
-    if (rest[i].startsWith("--")) flags[rest[i].slice(2)] = rest[++i] ?? "";
+    // Switches take no value; every other --flag takes the next word.
+    if (rest[i] === "--private") flags.private = true;
+    else if (rest[i].startsWith("--")) flags[rest[i].slice(2)] = rest[++i] ?? "";
     else pos.push(rest[i]);
   }
   return { pos, flags };
@@ -117,7 +127,7 @@ function call(method, path, body, base = "/_kalypso/agents") {
   return new Promise((resolve, reject) => {
     const data = body === undefined ? undefined : JSON.stringify(body);
     const req = http.request(
-      { ...target, method, path: `${base}${path}`, headers: { authorization: `Bearer ${key}`, ...(data ? { "content-type": "application/json", "content-length": Buffer.byteLength(data) } : {}) } },
+      { ...target, method, path: `${base}${path}`, headers: { authorization: `Bearer ${key}`, ...(process.env.KALYPSO_AGENT_ID ? { "x-kalypso-agent": process.env.KALYPSO_AGENT_ID } : {}), ...(data ? { "content-type": "application/json", "content-length": Buffer.byteLength(data) } : {}) } },
       (res) => {
         let text = "";
         res.setEncoding("utf8");
@@ -275,20 +285,27 @@ try {
     case "remember": {
       const text = pos.join(" ").trim();
       if (!text) die("say what to remember, in quotes");
-      const r = await call("POST", "", { text }, "/_kalypso/memory");
-      process.stdout.write(`Remembered: ${r.saved}\n`);
+      const r = await call("POST", "", { text, about: flags.about, private: "private" in flags }, "/_kalypso/memory");
+      process.stdout.write(`${r.updated ? "Updated" : "Remembered"} [${r.id}] ${r.about}${r.scope === "agent" ? " (private)" : ""}\n`);
       break;
     }
     case "memories": {
       const all = await call("GET", "", undefined, "/_kalypso/memory");
-      process.stdout.write(all.length ? all.map((m) => `- [${m.id}] ${m.text}`).join("\n") + "\n" : "Nothing saved yet.\n");
+      process.stdout.write(all.length ? all.map((m) => `- [${m.id}] ${m.about}${m.scope === "agent" ? " (private)" : ""}`).join("\n") + "\n" : "Nothing saved yet.\n");
       break;
     }
     case "update-memory": {
       const text = pos.slice(1).join(" ").trim();
       if (!name || !text) die('usage: kx-agent update-memory ID "corrected fact"');
-      await call("POST", `/${enc(name)}`, { text }, "/_kalypso/memory");
+      await call("POST", `/${enc(name)}`, { text, about: flags.about }, "/_kalypso/memory");
       process.stdout.write(`Updated ${name}\n`);
+      break;
+    }
+    case "recall": {
+      const q = pos.join(" ").trim();
+      if (!q) die('usage: kx memory recall ID | "words to look for"');
+      const found = await call("GET", `/recall?q=${enc(q)}`, undefined, "/_kalypso/memory");
+      process.stdout.write(found.length ? found.map((m) => `[${m.id}]${m.scope === "agent" ? " (private)" : ""} ${m.text}`).join("\n\n") + "\n" : "Nothing matches. Try other words.\n");
       break;
     }
     case "forget": {
