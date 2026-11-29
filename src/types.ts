@@ -247,6 +247,10 @@ export interface Task {
   /** Desktop app: changes asked for in the last review, sent with the next attempt. */
   reviewNote?: string;
   attempts?: number;
+  /** A command run in the agent's sandbox when it says it's done; the task is done only when it exits 0. */
+  verify?: string;
+  /** Attempts before it stays failed. */
+  maxAttempts?: number;
 }
 
 export interface Repo {

@@ -48,4 +48,9 @@ max_attempts: number,
 /**
  * Extra instructions sent while it ran; each one is answered before the task ends.
  */
-steers: number, };
+steers: number, 
+/**
+ * A command run in the agent's sandbox when it says it's done; the task counts as done only
+ * when it exits 0. "" for none.
+ */
+verify: string, };

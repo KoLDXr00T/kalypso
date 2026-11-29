@@ -792,7 +792,14 @@ async fn only_the_master_agent_manages_agents() {
     let mine = crate::task::create(
         &db,
         "work",
-        crate::task::NewTask { agent_id: first_agent_id(&db), title: "Mine".into(), description: None, priority: None },
+        crate::task::NewTask {
+            agent_id: first_agent_id(&db),
+            title: "Mine".into(),
+            description: None,
+            priority: None,
+            verify: None,
+            max_attempts: None,
+        },
     )
     .unwrap();
     let r =

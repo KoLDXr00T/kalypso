@@ -445,7 +445,7 @@ pub fn apply_event(db: &Db, ev: &SandboxStatusEvent) -> Result<bool> {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use bollard::container::{InspectContainerOptions, StartContainerOptions};
 
@@ -462,9 +462,14 @@ mod tests {
 
     /// A provider that keeps sandboxes in memory: proves a new backend plugs in
     /// through the trait alone, with no changes to records, IPC or namespaces.
+    ///
+    /// `exec` answers with the next of `exits` (exit code, output), or `(0, "")` when none
+    /// are left, and records each command in `execs`.
     #[derive(Default)]
-    struct FakeProvider {
+    pub(crate) struct FakeProvider {
         boxes: std::sync::Mutex<std::collections::HashMap<String, &'static str>>,
+        pub(crate) exits: std::sync::Mutex<std::collections::VecDeque<(i64, String)>>,
+        pub(crate) execs: std::sync::Mutex<Vec<Vec<String>>>,
     }
 
     #[async_trait::async_trait]
@@ -514,8 +519,9 @@ mod tests {
         async fn status(&self, _: &str, id: &str) -> Result<&'static str> {
             self.boxes.lock().unwrap().get(id).copied().ok_or_else(|| KalypsoError::NotFound(id.into()))
         }
-        async fn exec(&self, _: &str, _: &str, _: &[&str], _: bool) -> Result<(i64, String)> {
-            Ok((0, String::new()))
+        async fn exec(&self, _: &str, _: &str, cmd: &[&str], _: bool) -> Result<(i64, String)> {
+            self.execs.lock().unwrap().push(cmd.iter().map(|s| s.to_string()).collect());
+            Ok(self.exits.lock().unwrap().pop_front().unwrap_or((0, String::new())))
         }
         async fn exec_with_stdin(&self, _: &str, _: &str, _: &[&str], _: &[u8]) -> Result<i64> {
             Ok(0)
