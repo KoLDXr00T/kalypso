@@ -8,6 +8,7 @@
 
 pub mod master;
 pub mod runtime;
+pub mod session;
 pub mod supervisor;
 
 use rusqlite::OptionalExtension;
@@ -509,7 +510,8 @@ pub fn update(db: &Db, ns: &str, id: &str, p: AgentPatch) -> Result<AgentRecord>
 }
 
 /// Start the agent's conversation afresh: it stops, and the session its runner resumes from is
-/// removed, so the next message starts with a clean history. Earlier runs stay readable.
+/// closed (and its local cache removed), so the next message starts with a clean history.
+/// Earlier runs stay readable, and the old session stays stored.
 pub async fn new_conversation(
     db: &Db,
     rt: &crate::sandbox::Runtime,
@@ -519,6 +521,37 @@ pub async fn new_conversation(
 ) -> Result<AgentRecord> {
     let a = get(db, ns, id)?;
     sup.stop(ns, id, "new conversation").await?;
+    session::start_new(db, ns, id)?;
+    clear_session_cache(db, rt, &a).await?;
+    // A new conversation gets its first task again.
+    set_task_sent(db, id, false)?;
+    db.audit(Some(ns), "user", "agent.new_conversation", &a.name)?;
+    get(db, ns, id)
+}
+
+/// Hand-off (#128): stop the agent and start it on a new session that carries on from another
+/// agent's conversation (its latest summary and what follows), whatever model either uses.
+pub async fn continue_from(
+    db: &Db,
+    rt: &crate::sandbox::Runtime,
+    sup: &supervisor::Supervisor,
+    ns: &str,
+    id: &str,
+    from: &str,
+) -> Result<AgentRecord> {
+    let a = get(db, ns, id)?;
+    get(db, ns, from)?;
+    sup.stop(ns, id, "continuing from another agent").await?;
+    session::continue_from(db, ns, id, from)?;
+    clear_session_cache(db, rt, &a).await?;
+    // A new conversation gets its first task again.
+    set_task_sent(db, id, false)?;
+    get(db, ns, id)
+}
+
+/// Remove the runner's local copies of the conversation, so it loads the stored session.
+async fn clear_session_cache(db: &Db, rt: &crate::sandbox::Runtime, a: &AgentRecord) -> Result<()> {
+    let (ns, id) = (a.ns.as_str(), a.id.as_str());
     if let Some(sb) = &a.sandbox_id {
         if crate::sandbox::get(db, ns, sb)?.status == "running" {
             let dir = format!("/work/.kalypso/agents/{id}");
@@ -528,10 +561,7 @@ pub async fn new_conversation(
             crate::sandbox::exec(rt, ns, sb, &cmd, false).await?;
         }
     }
-    // A new conversation gets its first task again.
-    set_task_sent(db, id, false)?;
-    db.audit(Some(ns), "user", "agent.new_conversation", &a.name)?;
-    get(db, ns, id)
+    Ok(())
 }
 
 /// Remove an agent and its runs. The caller stops it first.

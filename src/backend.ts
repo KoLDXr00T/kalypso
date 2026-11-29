@@ -61,6 +61,7 @@ import type { SandboxStatusEvent } from "./bindings/SandboxStatusEvent";
 import type { SecretMeta } from "./bindings/SecretMeta";
 import type { Action } from "./store";
 import type { Agent, Namespace, Policy, Sandbox, Secret } from "./types";
+import type { AgentSession } from "./bindings/AgentSession";
 
 // Calls into the Rust core (src-tauri/src/ipc.rs). In a plain browser
 // (`npm run dev`) there is no core, and the app runs on mock data instead.
@@ -183,6 +184,8 @@ export const api = {
   agentAttach: (ns: string, id: string, name: string, data: string) => invoke<string>("agent_attach", { ns, id, name, data }),
   /** Start the agent's conversation afresh; it stops, and the next message starts clean. */
   agentNewConversation: (ns: string, id: string) => invoke<AgentRecord>("agent_new_conversation", { ns, id }),
+  agentSession: (ns: string, id: string) => invoke<AgentSession | null>("agent_session", { ns, id }),
+  agentContinueFrom: (ns: string, id: string, from: string) => invoke<AgentRecord>("agent_continue_from", { ns, id, from }),
   agentRuns: (ns: string, id: string, limit = 50) => invoke<AgentRun[]>("agent_runs", { ns, id, limit }),
   agentEvents: (ns: string, runId: string, after = 0) => invoke<AgentEvent[]>("agent_events", { ns, runId, after }),
   usageSummary: (ns: string | null, days: number) => invoke<UsageSummary>("usage_summary", { ns, days }),

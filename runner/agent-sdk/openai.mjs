@@ -17,6 +17,7 @@ import http from "node:http";
 import path from "node:path";
 import readline from "node:readline";
 import { spawn, spawnSync } from "node:child_process";
+import { fromOpenAI, openSession, toOpenAI } from "./session.mjs";
 
 const SOCK = process.env.KALYPSO_GATEWAY_SOCK || "/run/kalypso/gateway/gateway.sock";
 const KEY_FILE = process.env.KALYPSO_GATEWAY_KEY_FILE || "/run/kalypso/secrets/KALYPSO_GATEWAY_KEY";
@@ -313,12 +314,28 @@ const system = [
 fs.mkdirSync(STATE, { recursive: true });
 const historyFile = path.join(STATE, "openai-messages.json");
 let messages = [{ role: "system", content: system }];
+let saved = [];
 try {
   // After a restart, carry on the same conversation.
-  const saved = JSON.parse(fs.readFileSync(historyFile, "utf8"));
-  if (Array.isArray(saved) && saved.length) messages = [{ role: "system", content: system }, ...saved.filter((m) => m.role !== "system")];
+  const s = JSON.parse(fs.readFileSync(historyFile, "utf8"));
+  if (Array.isArray(s)) saved = s.filter((m) => m.role !== "system");
 } catch { /* first run */ }
-const save = () => { try { fs.writeFileSync(historyFile, JSON.stringify(messages.slice(1))); } catch { /* best effort */ } };
+// KALYPSO's copy of the conversation wins (#128): it survives the sandbox, and another runtime or
+// model may have added to it. The local file is the fallback when KALYPSO can't be reached.
+const store = await openSession(AGENT_ID, "openai");
+const kept = toOpenAI(store.view);
+if (kept.length) messages.push(...kept);
+else {
+  messages.push(...saved);
+  // A conversation from before KALYPSO kept sessions: hand it over once.
+  if (saved.length) store.record(saved.map((m) => fromOpenAI(m, MODEL)));
+}
+let synced = messages.length;
+const save = () => {
+  try { fs.writeFileSync(historyFile, JSON.stringify(messages.slice(1))); } catch { /* best effort */ }
+  store.record(messages.slice(synced).map((m) => fromOpenAI(m, MODEL)), { model: `${PROVIDER}/${MODEL}` });
+  synced = messages.length;
+};
 
 function modelError(status, body) {
   const msg = typeof body === "object" ? body?.error?.message ?? body?.error ?? body?.message ?? JSON.stringify(body) : String(body);
@@ -482,5 +499,6 @@ rl.on("line", (line) => {
 });
 rl.on("close", async () => {
   while (busy || queue.length) await new Promise((r) => setTimeout(r, 200));
+  await store.flush();
   process.exit(0);
 });

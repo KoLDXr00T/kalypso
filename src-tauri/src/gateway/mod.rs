@@ -39,6 +39,7 @@ pub mod agents;
 pub mod git;
 pub mod kx;
 pub mod secrets;
+pub mod sessions;
 pub mod tasks;
 pub use secrets::{Grants, SecretGrant};
 use usage::{Format, Meter, Usage};
@@ -596,6 +597,14 @@ impl Gateway {
             .route("/_kalypso/kx/{action}", post(kx::run))
             .layer(DefaultBodyLimit::max(64 << 10))
             .with_state(self.clone())
+            // A turn's tool results can be large; the session store clips each message.
+            .merge(
+                Router::new()
+                    .route("/_kalypso/sessions/{agent}", get(sessions::load))
+                    .route("/_kalypso/sessions/{agent}/messages", post(sessions::append))
+                    .layer(DefaultBodyLimit::max(16 << 20))
+                    .with_state(self.clone()),
+            )
             .merge(self.router())
     }
 

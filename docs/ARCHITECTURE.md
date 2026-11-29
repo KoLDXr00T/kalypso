@@ -324,6 +324,10 @@ The gateway (§4.5) checks the applicable caps before forwarding each request; w
 - **Context:** besides files (uploaded into kalypso's sandbox), a message can carry the output of an open terminal pane, a Board task (title, status, description, result) or a long paste (over 2,000 characters), each shown as a chip. They are sent in the message as `<context kind label>` blocks after `Context attached by the user:`, so the agent sees exactly what was attached and the chips can be shown again from the transcript.
 - **Budget:** when the gateway pauses kalypso at the budget, the message box says why and links to Spend and Resume.
 - Compacting long conversations is part of #127.
+### 4.17b Agent sessions (#128)
+- An agent's conversation belongs to KALYPSO, not its sandbox: tables `agent_sessions` and `agent_messages` (migration 0024) hold it in one provider-neutral shape (user, assistant with tool calls, tool results, and `checkpoint` summaries that stand for everything before them, for #127). Retention never prunes them; they go with the agent.
+- Runners (`runner/agent-sdk/session.mjs`) load the open session at start over `GET /_kalypso/sessions/{agent}` (the agent's own sandbox key only) and append each message with runner-given sequence numbers, so a retried append is harmless. The OpenAI-compatible runner rebuilds its chat messages from it. The Claude SDK runner resumes its own SDK session when it is the one KALYPSO last saw; otherwise (a new sandbox, another runtime or model was here) it starts fresh with KALYPSO's transcript in its system prompt. Local files are only a fallback for when KALYPSO can't be reached.
+- New conversation closes the open session (it stays stored); Continue from… starts an agent on a new session that carries on from another agent's latest summary and what follows it. The agent page shows how full the model's context was.
 
 ### 4.18 Board (agent tracker)
 - **Tasks** are the unit of work given to one agent (`src-tauri/src/task.rs`, table `tasks`). A task moves `queued → running → review → done`, or ends `failed`. The master agent isn't given tasks; it works from Ask.
