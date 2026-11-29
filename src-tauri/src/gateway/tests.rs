@@ -998,3 +998,20 @@ async fn kx_asks_before_widening_and_never_sees_secret_values() {
         );
     }
 }
+
+#[tokio::test]
+async fn an_agent_repeating_one_call_is_stopped() {
+    let e = env().await;
+    let gw = Gateway::new(e.db.clone(), e.vault.clone(), Pricing::builtin());
+    let addr = format!("http://{}", gw.listen_tcp(0).await.unwrap());
+    let token = mint(&e.db, "work", None, "agent").unwrap().token;
+    let same = serde_json::json!({"kind": "bash", "command": "npm test"});
+    for _ in 0..5 {
+        assert_eq!(check(&addr, &token, same.clone()).await.decision, "allow");
+    }
+    let d = check(&addr, &token, same.clone()).await;
+    assert_eq!(d.decision, "deny");
+    assert!(d.reason.unwrap().starts_with("stuck: the same call 6 times in a row (npm test)"));
+    // A different call goes through.
+    assert_eq!(check(&addr, &token, serde_json::json!({"kind": "bash", "command": "ls"})).await.decision, "allow");
+}

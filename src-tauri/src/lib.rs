@@ -139,6 +139,8 @@ pub fn register<R: tauri::Runtime>(builder: tauri::Builder<R>) -> tauri::Builder
         ipc::chat_delete,
         ipc::chat_search,
         ipc::chat_import,
+        ipc::cleanup_report,
+        ipc::cleanup_set,
         ipc::provider_list,
         ipc::provider_save,
         ipc::provider_remove,

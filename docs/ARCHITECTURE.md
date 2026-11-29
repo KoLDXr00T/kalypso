@@ -329,6 +329,21 @@ The gateway (§4.5) checks the applicable caps before forwarding each request; w
 - Runners (`runner/agent-sdk/session.mjs`) load the open session at start over `GET /_kalypso/sessions/{agent}` (the agent's own sandbox key only) and append each message with runner-given sequence numbers, so a retried append is harmless. The OpenAI-compatible runner rebuilds its chat messages from it. The Claude SDK runner resumes its own SDK session when it is the one KALYPSO last saw; otherwise (a new sandbox, another runtime or model was here) it starts fresh with KALYPSO's transcript in its system prompt. Local files are only a fallback for when KALYPSO can't be reached.
 - New conversation closes the open session (it stays stored); Continue from… starts an agent on a new session that carries on from another agent's latest summary and what follows it. The agent page shows how full the model's context was.
 
+### 4.17d Spending less per task (#131)
+- **Tool output cleanup** (`src-tauri/src/gateway/cleanup.rs`): before forwarding a model request, the gateway tidies **tool results only**, in Anthropic Messages and OpenAI Chat Completions requests alike, so it covers every runtime, including the Claude SDK's built-in tools. Rules:
+  - colour and cursor codes;
+  - progress redraws: a bare `\r` keeps the line's last frame, and `\r\n` endings are untouched;
+  - six or more identical non-blank lines in a row become one, with a count;
+  - base64 runs of 1,000+ characters become a placeholder;
+  - outputs over 40,000 characters keep the first and last 15,000.
+- **Cleanup guarantees:** every rule is deterministic, so cached prefixes survive. Results of file-reading tools are never changed. Each rule can be turned off per namespace (setting `cleanup.<ns>`, Spend page), and the characters saved per rule and day go to `cleanup_savings` (migration 0028).
+- **Loop guard** (`gateway/loops.rs`): the tool-call check counts identical calls per gateway key. On the sixth in a row, with nothing in between, the call is refused and the agents behind that key are paused with a `stuck:` reason. Deliberate waits (`kx agent wait`, `plan-wait`, `task-wait`, `sleep`) don't count.
+- **Already in place:**
+  - Claude models are refused on the OpenAI-compatible runtime, which has no prompt caching.
+  - A budget downgrade only applies when a new conversation starts.
+  - Effort is set per agent.
+- **Left for #138 (provider profiles):** cache keep-alive while waiting, provider cache hints, on-demand tool definitions, batch APIs and the per-request token breakdown.
+
 ### 4.18 Board (agent tracker)
 - **Tasks** are the unit of work given to one agent (`src-tauri/src/task.rs`, table `tasks`). A task moves `queued → running → review → done`, or ends `failed`. The master agent isn't given tasks; it works from Ask.
 - **Hand-over:** the `Board` follows the supervisor's updates. When an agent has a queued task it starts the agent if it is stopped, waits until it is free (its last message has been answered), and sends the brief (title, description, any review notes) as a message. One task per agent at a time; the rest wait by priority, then age.
