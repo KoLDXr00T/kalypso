@@ -563,7 +563,7 @@ pub fn chat_list(s: State<'_, AppState>, ns: String) -> Result<Vec<crate::chats:
 #[tauri::command]
 pub async fn chat_create(s: State<'_, AppState>, ns: String) -> Result<crate::chats::Chat> {
     ensure_ns(&s, &ns)?;
-    agent::master::new_chat(&s.db, &s.rt, &s.agents, &ns).await?;
+    agent::master::new_chat(&s.db, &s.rt, &s.agents, &s.board, &ns).await?;
     crate::chats::create(&s.db, &ns)
 }
 
@@ -584,7 +584,7 @@ pub fn chat_archive(s: State<'_, AppState>, ns: String, id: String, archived: bo
 pub async fn chat_delete(s: State<'_, AppState>, ns: String, id: String) -> Result<()> {
     ensure_ns(&s, &ns)?;
     if crate::chats::is_newest(&s.db, &ns, &id)? {
-        agent::master::new_chat(&s.db, &s.rt, &s.agents, &ns).await?;
+        agent::master::new_chat(&s.db, &s.rt, &s.agents, &s.board, &ns).await?;
         crate::chats::create(&s.db, &ns)?;
     }
     crate::chats::delete(&s.db, &ns, &id)

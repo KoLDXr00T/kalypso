@@ -20,7 +20,8 @@ memory: boolean,
 /**
  * Stopping the master agent, or starting a new chat, also stops its plans and the agents it made.
  */
-stop_crew: boolean, };
+stop_crew: boolean, 
+/**
  * What the master agent may do to KALYPSO's setup with `kx` (#146): "full", "read" (look,
  * never change) or "off". Its crew and plans don't depend on this.
  */

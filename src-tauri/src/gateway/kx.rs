@@ -999,7 +999,14 @@ struct TaskNew {
 async fn board_create(cx: &Kx, req: TaskNew) -> Out {
     let a = cx.agent(&req.agent)?;
     let board = cx.board()?;
-    let new = task::NewTask { agent_id: a.id.clone(), title: req.title, description: req.brief, priority: req.priority };
+    let new = task::NewTask {
+        agent_id: a.id.clone(),
+        title: req.title,
+        description: req.brief,
+        priority: req.priority,
+        verify: None,
+        max_attempts: None,
+    };
     let t = ops::task_create(&cx.gw.db, &board, cx.ns(), new).await.map_err(error)?;
     cx.audit("board.create", &t.title);
     Ok(task_view(&t, &cx.agents()?))

@@ -191,7 +191,14 @@ pub struct ChatSettings {
 
 impl Default for ChatSettings {
     fn default() -> Self {
-        Self { instructions: String::new(), style: "balanced".into(), stop_when_done: true, memory: true, stop_crew: true, manage: "full".into() }
+        Self {
+            instructions: String::new(),
+            style: "balanced".into(),
+            stop_when_done: true,
+            memory: true,
+            stop_crew: true,
+            manage: "full".into(),
+        }
     }
 }
 
