@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent, type ReactNode } from "react";
-import { ArrowDown, ArrowUp, Paperclip, X, Check, ChevronRight, Copy, RotateCcw, ShieldAlert } from "lucide-react";
-import { api, errorMessage, isLive, onAgentUpdate, openUrl } from "../backend";
+import { ArrowDown, ArrowUp, AtSign, ClipboardList, KanbanSquare, Paperclip, SquareTerminal, X, Check, ChevronRight, Copy, RotateCcw, ShieldAlert } from "lucide-react";
+import { api, errorMessage, isLive, onAgentDelta, onAgentUpdate, openUrl } from "../backend";
+import { ATTACHED, applyDelta, settle, splitMessage, withContext, type Context, type Stream } from "../chatStream";
 import type { AgentEvent } from "../bindings/AgentEvent";
 import type { AgentRun } from "../bindings/AgentRun";
 import { useStore, useToast } from "../store";
@@ -109,6 +110,9 @@ export function useAgentConversation(ns: string, agent: Agent | undefined) {
   const [shown, setShown] = useState(RUNS_PER_PAGE);
   const [loading, setLoading] = useState(live);
   const newest = useRef<string | null>(null);
+  // The reply being written, shown as it grows; the stored text replaces it (never stored itself).
+  const [stream, setStream] = useState<Stream | null>(null);
+  const stored = useRef(0);
 
   const load = useCallback(async () => {
     if (!id || !live) return;
@@ -116,26 +120,50 @@ export function useAgentConversation(ns: string, agent: Agent | undefined) {
     const recent = all.slice(0, shown).reverse();
     const pages = await Promise.all(recent.map((r) => api.agentEvents(ns, r.id).catch(() => [] as AgentEvent[])));
     newest.current = all[0]?.id ?? null;
+    const flat = pages.flat();
+    stored.current = flat.filter((e) => e.run_id === newest.current).reduce((n, e) => Math.max(n, e.id), 0);
     setRuns(all);
-    setEvents(pages.flat());
+    setEvents(flat);
+    setStream((s) => (s && s.run_id === newest.current && s.after >= stored.current ? s : null));
   }, [ns, id, shown, live]);
 
+  // The loading placeholder only the first time for an agent; later reloads (more history, a new
+  // run) happen behind what is already on screen.
+  const loadedFor = useRef<string | undefined>(undefined);
   useEffect(() => {
     if (!live) return setEvents(agent ? sampleEvents(agent) : []);
-    setLoading(true);
-    load().catch(() => {}).finally(() => setLoading(false));
+    const first = loadedFor.current !== id;
+    if (first) setLoading(true);
+    load().catch(() => {}).finally(() => { loadedFor.current = id; if (first) setLoading(false); });
   }, [load]);
+
+  // Status changes come in bursts (stopping, starting, running): one reload for the lot.
+  const reloadTimer = useRef<number | undefined>(undefined);
+  const reloadSoon = useCallback(() => {
+    window.clearTimeout(reloadTimer.current);
+    reloadTimer.current = window.setTimeout(() => { load().catch(() => {}); }, 250);
+  }, [load]);
+  useEffect(() => () => window.clearTimeout(reloadTimer.current), []);
 
   useEffect(() => {
     if (!id || !live) return;
     const off = onAgentUpdate((u) => {
       if (u.agent_id !== id) return;
       // A line for the run on screen is appended; anything else (a new run, a status change) reloads.
-      if (u.event && u.event.run_id === newest.current) setEvents((l) => (l.some((e) => e.id === u.event!.id) ? l : [...l, u.event!]));
-      else load().catch(() => {});
+      if (u.event && u.event.run_id === newest.current) {
+        const e = u.event;
+        stored.current = Math.max(stored.current, e.id);
+        setStream((s) => settle(s, e));
+        setEvents((l) => (l.some((x) => x.id === e.id) ? l : [...l, e]));
+      } else reloadSoon();
     });
-    return () => void off.then((f) => f());
-  }, [id, load, live]);
+    // Pieces of the reply being written, for the run on screen.
+    const offDelta = onAgentDelta((d) => {
+      if (d.agent_id !== id || d.run_id !== newest.current) return;
+      setStream((s) => applyDelta(s, d, stored.current));
+    });
+    return () => { void off.then((f) => f()); void offDelta.then((f) => f()); };
+  }, [id, load, live, reloadSoon]);
 
   const send = useCallback(
     async (text: string) => {
@@ -150,7 +178,7 @@ export function useAgentConversation(ns: string, agent: Agent | undefined) {
   );
 
   const shownRuns = useMemo(() => runs.slice(0, shown), [runs, shown]);
-  return { runs: shownRuns, events, loading, send, hasEarlier: runs.length > shown, showEarlier: () => setShown((n) => n + RUNS_PER_PAGE) };
+  return { runs: shownRuns, events, loading, send, streaming: stream?.text ?? "", hasEarlier: runs.length > shown, showEarlier: () => setShown((n) => n + RUNS_PER_PAGE) };
 }
 
 const SAMPLE_MASTER: [string, string][] = [
@@ -213,6 +241,8 @@ interface ConversationProps {
   onRetry?: () => void;
   /** Who answers: its name and mark, shown on each of its replies. */
   who?: { name: string; mark?: ReactNode };
+  /** The reply being written right now, shown as it grows until its full text is stored. */
+  streaming?: string;
 }
 
 // ---------- Replies: everything the agent did between two of your messages ----------
@@ -242,17 +272,104 @@ function toTurns(items: Item[]): Turn[] {
 const reduceMotion = () => matchMedia("(prefers-reduced-motion: reduce)").matches || !!document.querySelector(".reduce-motion");
 
 /** Text that has just arrived flows out over about a second, word by word, instead of appearing at once. */
+/** The longest a reply takes to type itself out: after this the whole text shows, whatever happens. */
+const REVEAL_MAX_MS = 1500;
+
 function Reveal({ text, animate }: { text: string; animate: boolean }) {
   const [shown, setShown] = useState(() => (animate && !reduceMotion() ? 0 : text.length));
+  // A timer, not animation frames: WebKitGTK without GPU acceleration can stop delivering frames,
+  // which left replies cut off mid-sentence. The deadline below shows everything regardless.
   useEffect(() => {
     if (shown >= text.length) return;
     const step = Math.max(3, Math.ceil(text.length / 55));
-    const id = requestAnimationFrame(() => setShown((n) => Math.min(text.length, n + step)));
-    return () => cancelAnimationFrame(id);
+    const id = window.setTimeout(() => setShown((n) => Math.min(text.length, n + step)), 16);
+    return () => window.clearTimeout(id);
   }, [shown, text]);
+  useEffect(() => {
+    const id = window.setTimeout(() => setShown(text.length), REVEAL_MAX_MS);
+    return () => window.clearTimeout(id);
+  }, [text]);
   if (shown >= text.length) return <Markdown text={text} />;
   const cut = text.lastIndexOf(" ", shown);
   return <Markdown text={text.slice(0, cut > 0 ? cut : shown)} />;
+}
+
+/** A reply as it is being written: rendered as it stands, with a caret where the next words go. */
+function LiveText({ text }: { text: string }) {
+  return <div className="cv-text cv-live" aria-busy="true"><Markdown text={text} /></div>;
+}
+
+/** What you sent: your words, and the files that went with it as chips. */
+function UserText({ text }: { text: string }) {
+  const { text: said, files, context } = useMemo(() => splitMessage(text), [text]);
+  if (!files.length && !context.length) return <>{text}</>;
+  return (
+    <>
+      {said && <span className="cv-said">{said}</span>}
+      <span className="cv-sent-files">
+        {files.map((f) => (
+          <span key={f.path} className="cv-file sent" title={f.path}>
+            <span className="cv-file-kind">{f.kind === "PDF" ? "PDF" : f.kind === "image" ? "IMG" : "FILE"}</span>
+            <span className="clip">{f.name}</span>
+          </span>
+        ))}
+        {context.map((c, i) => <ContextChip key={i} c={c} />)}
+      </span>
+    </>
+  );
+}
+
+const CONTEXT_ICON = { terminal: SquareTerminal, task: KanbanSquare, text: ClipboardList };
+
+/** Context that went with a message: its kind and name; the content on hover. */
+function ContextChip({ c, onRemove }: { c: Context; onRemove?: () => void }) {
+  const Icon = CONTEXT_ICON[c.kind];
+  return (
+    <span className="cv-file sent cv-ctx" title={c.body.length > 600 ? `${c.body.slice(0, 600)}…` : c.body}>
+      <span className="cv-file-kind"><Icon size={14} /></span>
+      <span className="clip">{c.label}</span>
+      {onRemove && <button className="cv-file-x" onClick={onRemove} aria-label={`Remove ${c.label}`}><X size={12} /></button>}
+    </span>
+  );
+}
+
+/** Where context can be picked from: open terminals, Board tasks. Each item becomes a chip. */
+export interface ContextSource { kind: Context["kind"]; label: string; items: () => Promise<{ label: string; body: string }[]> }
+
+/** Long pastes become a chip instead of filling the box. */
+const LONG_PASTE = 2000;
+
+function ContextMenu({ sources, onPick, onClose }: { sources: ContextSource[]; onPick: (c: Context) => void; onClose: () => void }) {
+  const [lists, setLists] = useState<{ source: ContextSource; items: { label: string; body: string }[] }[] | null>(null);
+  const ref = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    let gone = false;
+    Promise.all(sources.map(async (source) => ({ source, items: await source.items().catch(() => []) }))).then((l) => { if (!gone) setLists(l); });
+    const away = (e: MouseEvent) => { if (!ref.current?.contains(e.target as Node)) onClose(); };
+    const esc = (e: globalThis.KeyboardEvent) => { if (e.key === "Escape") onClose(); };
+    document.addEventListener("mousedown", away);
+    document.addEventListener("keydown", esc);
+    return () => { gone = true; document.removeEventListener("mousedown", away); document.removeEventListener("keydown", esc); };
+  }, []);
+  return (
+    <div className="cv-ctx-menu" ref={ref} role="menu" aria-label="Attach context">
+      {!lists && <p className="faint small">Loading…</p>}
+      {lists?.map(({ source, items }) => {
+        const Icon = CONTEXT_ICON[source.kind];
+        return (
+          <div key={source.label}>
+            <div className="cv-ctx-head">{source.label}</div>
+            {items.length === 0 && <p className="faint small cv-ctx-none">Nothing to attach.</p>}
+            {items.slice(0, 12).map((it) => (
+              <button key={it.label} role="menuitem" className="cv-ctx-item" onClick={() => { onPick({ kind: source.kind, ...it }); onClose(); }}>
+                <Icon size={13} /><span className="clip">{it.label}</span>
+              </button>
+            ))}
+          </div>
+        );
+      })}
+    </div>
+  );
 }
 
 function Who({ who }: { who?: ConversationProps["who"] }) {
@@ -261,8 +378,12 @@ function Who({ who }: { who?: ConversationProps["who"] }) {
 }
 
 /** One reply: who, what it said and did, and a quiet row to copy it, with how the task ended. */
-function AgentTurn({ turn, who, fresh, last, waiting, onRetry }: {
+function AgentTurn({ turn, who, fresh, last, waiting, onRetry, live, streamed }: {
   turn: Extract<Turn, { kind: "agent" }>; who?: ConversationProps["who"]; fresh: Set<number>; last: boolean; waiting: ReactNode; onRetry?: () => void;
+  /** Text still being written, at the end of this reply. */
+  live?: string;
+  /** Whether a stored text was already shown as it was written: then it doesn't flow out again. */
+  streamed: (text: string) => boolean;
 }) {
   const body = turn.items.filter((i) => !(i.kind === "note" && i.tone === "result"));
   const result = turn.items.find((i): i is Extract<Item, { kind: "note" }> => i.kind === "note" && i.tone === "result");
@@ -273,14 +394,14 @@ function AgentTurn({ turn, who, fresh, last, waiting, onRetry }: {
       <div className="cv-body">
         {body.map((it, i) =>
           it.kind === "text" ? (
-            <div key={it.id} className="cv-text"><Reveal text={it.text} animate={fresh.has(it.id)} /></div>
+            <div key={it.id} className="cv-text"><Reveal text={it.text} animate={fresh.has(it.id) && !streamed(it.text)} /></div>
           ) : (
             <ItemView key={it.id} item={it} open={last && i === body.length - 1} onRetry={last && i === body.length - 1 ? onRetry : undefined} />
           ),
         )}
-        {waiting}
+        {live ? <LiveText text={live} /> : waiting}
       </div>
-      {(said || result) && !waiting && (
+      {(said || result) && !waiting && !live && (
         <div className="cv-foot">
           {result && <span className="cv-result"><Check size={12} /> {result.text}</span>}
           {said && <CopyText text={said} />}
@@ -322,7 +443,7 @@ export function Waiting({ label }: { label?: string }) {
   );
 }
 
-export function Conversation({ events, runs, working, loading, empty, onShowEarlier, pending, onRetry, who }: ConversationProps) {
+export function Conversation({ events, runs, working, loading, empty, onShowEarlier, pending, onRetry, who, streaming = "" }: ConversationProps) {
   const items = useMemo(() => toItems(events, runs), [events, runs]);
   const turns = useMemo(() => toTurns(items), [items]);
 
@@ -341,6 +462,10 @@ export function Conversation({ events, runs, working, loading, empty, onShowEarl
     for (const t of turns) { all.add(t.id); if (t.kind === "agent") t.items.forEach((it) => all.add(it.id)); }
     seen.current = all;
   });
+  // The last reply shown as it was written: its stored text appears in place, without flowing out again.
+  const lastStreamed = useRef("");
+  if (streaming.trim()) lastStreamed.current = streaming.trim();
+  const streamed = (text: string) => !!lastStreamed.current && text.trim().startsWith(lastStreamed.current.slice(0, 24));
   const scroller = useRef<HTMLDivElement>(null);
   const pinned = useRef(true); // follow new messages until the reader scrolls up
   const [behind, setBehind] = useState(false);
@@ -397,20 +522,21 @@ export function Conversation({ events, runs, working, loading, empty, onShowEarl
           {!loading && items.length === 0 && !pending && <div className="cv-empty">{empty}</div>}
           {turns.map((t, i) => {
             const isLast = i === turns.length - 1;
-            if (t.kind === "user") return <div key={t.id} className={`cv-user ${fresh.has(t.id) ? "fresh" : ""}`} title={clock(t.item.ts)}>{t.item.text}</div>;
+            if (t.kind === "user") return <div key={t.id} className={`cv-user ${fresh.has(t.id) ? "fresh" : ""}`} title={clock(t.item.ts)}><UserText text={t.item.text} /></div>;
             if (t.kind === "rule") return <ItemView key={t.id} item={t.item} open={false} />;
             return (
-              <AgentTurn key={t.id} turn={t} who={who} fresh={fresh} last={isLast}
+              <AgentTurn key={t.id} turn={t} who={who} fresh={fresh} last={isLast} streamed={streamed}
+                live={isLast && !pending ? streaming : undefined}
                 waiting={isLast && working && !settled && !pending ? <Waiting /> : null}
                 onRetry={isLast && !pending ? onRetry : undefined} />
             );
           })}
           {/* Your message is in, and the reply hasn't started: its place, already thinking. */}
-          {pending && <div className="cv-user cv-pending fresh">{pending.text}</div>}
-          {(pending || (working && !settled && turns[turns.length - 1]?.kind !== "agent")) && (
+          {pending && <div className="cv-user cv-pending fresh"><UserText text={pending.text} /></div>}
+          {(pending || ((streaming || (working && !settled)) && turns[turns.length - 1]?.kind !== "agent")) && (
             <div className="cv-turn fresh last">
               <Who who={who} />
-              <div className="cv-body"><Waiting label={pending && pending.status !== "Thinking" ? pending.status : undefined} /></div>
+              <div className="cv-body">{streaming && !pending ? <LiveText text={streaming} /> : <Waiting label={pending && pending.status !== "Thinking" ? pending.status : undefined} />}</div>
             </div>
           )}
         </div>
@@ -427,7 +553,7 @@ export function Conversation({ events, runs, working, loading, empty, onShowEarl
 function ItemView({ item, open, onRetry }: { item: Item; open: boolean; onRetry?: () => void }) {
   switch (item.kind) {
     case "user":
-      return <div className="cv-user" title={clock(item.ts)}>{item.text}</div>;
+      return <div className="cv-user" title={clock(item.ts)}><UserText text={item.text} /></div>;
     case "text":
       return <div className="cv-text"><Markdown text={item.text} /></div>;
     case "steps":
@@ -634,6 +760,8 @@ interface ComposerProps {
   autoFocus?: boolean;
   /** Puts a file where the agent can read it and returns its path there. Shows the paperclip, drop and paste. */
   attach?: (file: File) => Promise<string>;
+  /** Context that can be attached as chips (terminal output, tasks). Shows the @ button. */
+  sources?: ContextSource[];
 }
 
 /** A file waiting to go with the next message. */
@@ -654,8 +782,11 @@ export function fileToBase64(file: File): Promise<string> {
   });
 }
 
-export function Composer({ onSend, placeholder, blocked, autoFocus, value, onValue, large, attach }: ComposerProps) {
+export function Composer({ onSend, placeholder, blocked, autoFocus, value, onValue, large, attach, sources }: ComposerProps) {
   const [files, setFiles] = useState<Pending[]>([]);
+  const [context, setContext] = useState<Context[]>([]);
+  const [menu, setMenu] = useState(false);
+  const addContext = (c: Context) => setContext((cs) => [...cs.filter((x) => !(x.kind === c.kind && x.label === c.label)), c].slice(0, 8));
   const [dragging, setDragging] = useState(false);
   const picker = useRef<HTMLInputElement>(null);
   const addFiles = (list: FileList | File[] | null) => {
@@ -689,7 +820,7 @@ export function Composer({ onSend, placeholder, blocked, autoFocus, value, onVal
     if (el && document.activeElement !== el) { el.focus(); el.setSelectionRange(value.length, value.length); }
   }, [value]);
 
-  const ready = (!!text.trim() || files.length > 0) && !blocked && !sending;
+  const ready = (!!text.trim() || files.length > 0 || context.length > 0) && !blocked && !sending;
   const send = async () => {
     if (!ready) return;
     setSending(true);
@@ -699,10 +830,13 @@ export function Composer({ onSend, placeholder, blocked, autoFocus, value, onVal
         // Each file goes into the agent's sandbox; the message says where, so the agent reads it with its tools.
         const lines: string[] = [];
         for (const f of files) lines.push(`- ${await attach(f.file)} (${kind(f.file)}, ${f.file.name})`);
-        message = `${message || "Have a look at the attached files."}\n\nAttached files, in your sandbox (read them with your file tool; images and PDFs too):\n${lines.join("\n")}`;
+        message = `${withContext(message, context) || "Have a look at the attached files."}${ATTACHED} (read them with your file tool; images and PDFs too):\n${lines.join("\n")}`;
+      } else {
+        message = withContext(message, context);
       }
       await onSend(message);
       setText("");
+      setContext([]);
       files.forEach((f) => f.preview && URL.revokeObjectURL(f.preview));
       setFiles([]);
     } catch (e) {
@@ -724,8 +858,9 @@ export function Composer({ onSend, placeholder, blocked, autoFocus, value, onVal
 
   return (
     <div className={`cv-compose ${large ? "large" : ""}`}>
-      {files.length > 0 && (
+      {(files.length > 0 || context.length > 0) && (
         <div className="cv-files">
+          {context.map((c, i) => <ContextChip key={`${c.kind}-${c.label}`} c={c} onRemove={sending ? undefined : () => setContext((cs) => cs.filter((_, j) => j !== i))} />)}
           {files.map((f) => (
             <span key={f.id} className="cv-file" title={`${f.file.name}, ${size(f.file.size)}`}>
               {f.preview ? <img src={f.preview} alt="" /> : <span className="cv-file-kind">{kind(f.file) === "PDF" ? "PDF" : "FILE"}</span>}
@@ -751,9 +886,24 @@ export function Composer({ onSend, placeholder, blocked, autoFocus, value, onVal
                 <input ref={picker} type="file" multiple hidden onChange={(e) => { addFiles(e.target.files); e.target.value = ""; }} />
               </>
             )}
+            {sources && sources.length > 0 && (
+              <span className="cv-ctx-wrap">
+                <button type="button" className="btn ghost icon cv-attach" onClick={() => setMenu(!menu)} aria-label="Attach context" aria-expanded={menu} title="Attach terminal output or a task" disabled={sending}><AtSign size={16} /></button>
+                {menu && <ContextMenu sources={sources} onPick={addContext} onClose={() => setMenu(false)} />}
+              </span>
+            )}
             <textarea ref={box} rows={1} value={text} autoFocus={autoFocus} placeholder={placeholder} aria-label={placeholder}
               onChange={(e) => setText(e.target.value)} onKeyDown={onKey}
-              onPaste={attach ? (e) => { const imgs = Array.from(e.clipboardData.files); if (imgs.length) { e.preventDefault(); addFiles(imgs); } } : undefined} />
+              onPaste={(e) => {
+                const imgs = Array.from(e.clipboardData.files);
+                if (attach && imgs.length) { e.preventDefault(); addFiles(imgs); return; }
+                const pasted = e.clipboardData.getData("text");
+                if (pasted.length > LONG_PASTE) {
+                  e.preventDefault();
+                  const lines = pasted.split("\n").length;
+                  addContext({ kind: "text", label: `Pasted text · ${lines} line${lines === 1 ? "" : "s"}`, body: pasted });
+                }
+              }} />
             <button className="btn primary icon cv-send" onClick={send} disabled={!ready} aria-label="Send" title={text.trim() ? "Send" : "Type a message first"}>
               <ArrowUp size={16} />
             </button>

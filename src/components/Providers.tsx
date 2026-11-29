@@ -31,10 +31,32 @@ export function useProviders() {
 
 // Model lists are asked of each provider once per session; "Check" asks again.
 const modelCache = new Map<string, Promise<string[]>>();
+/**
+ * Models a provider lists that can't hold a conversation with tools: speech, moderation, embeddings,
+ * image-only and small instruction models. An agent always works through tools, so these are left out.
+ */
+const NOT_AGENTS = /whisper|tts|transcri|speech|audio|guard|moderation|embed|rerank|dall-?e|image|allam|distil|-instruct-v0|davinci|babbage/i;
+
+/** Models that work well as agents, by provider, best first: the default when none is picked. */
+const PREFERRED: Record<string, string[]> = {
+  groq: ["openai/gpt-oss-120b", "moonshotai/kimi-k2-instruct", "llama-3.3-70b-versatile", "qwen/qwen3-32b", "openai/gpt-oss-20b"],
+  openai: ["gpt-5", "gpt-5-mini", "gpt-4.1", "gpt-4o"],
+  mistral: ["mistral-large-latest", "mistral-medium-latest"],
+  deepseek: ["deepseek-chat"],
+  openrouter: ["anthropic/claude-sonnet-4.5", "openai/gpt-5"],
+};
+
+/** A provider's models an agent can use, the recommended ones first. */
+export function agentModels(provider: string, models: string[]): string[] {
+  const usable = models.filter((m) => !NOT_AGENTS.test(m));
+  const rank = (m: string) => { const i = (PREFERRED[provider] ?? []).indexOf(m); return i < 0 ? Infinity : i; };
+  return [...usable].sort((a, b) => rank(a) - rank(b) || a.localeCompare(b));
+}
+
 export function providerModels(ns: string, id: string, fresh = false): Promise<string[]> {
   const k = `${ns}:${id}`;
   if (fresh || !modelCache.has(k)) {
-    const p = id === "anthropic" && !isLive() ? Promise.resolve(CLAUDE_MODELS.map((m) => m.id)) : api.providerModels(ns, id);
+    const p = (id === "anthropic" && !isLive() ? Promise.resolve(CLAUDE_MODELS.map((m) => m.id)) : api.providerModels(ns, id)).then((ms) => (id === "anthropic" ? ms : agentModels(id, ms)));
     modelCache.set(k, p);
     p.catch(() => modelCache.delete(k));
   }

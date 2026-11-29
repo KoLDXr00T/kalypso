@@ -318,6 +318,13 @@ The gateway (§4.5) checks the applicable caps before forwarding each request; w
 - **Storage:** a local time-series store, either SQLite tables bucketed per minute or DuckDB, kept for 30 days. Live updates reach the UI through the `metrics://tick` event every 2 seconds.
 - **Optional export:** OpenTelemetry (OTLP) so teams can send the same metrics to Grafana or Datadog.
 
+### 4.17a Ask: chats, streaming and context (#88)
+- **Chats** are stored per namespace (`src-tauri/src/chats.rs`, table `chats`, migration 0022). A chat is a stretch of the master agent's transcript: it begins at `since` and runs until the next chat begins, so starting one copies nothing (`chat_create` also starts a fresh conversation for kalypso). Chats can be renamed, archived (hidden from the list, still found by search), deleted with their part of the transcript, and searched by name and by what was said. Chats that older versions kept in the browser are imported once. `Ctrl/⌘ K` → New chat starts one from anywhere.
+- **Streaming:** runners send partial reply text as `{"t":"delta"}` lines, gathered for 50 ms so a fast model doesn't send a line per token. The supervisor passes them to the UI as `agent://delta` without storing them; the full text is stored as usual when the turn's message is complete and replaces what was streamed.
+- **Context:** besides files (uploaded into kalypso's sandbox), a message can carry the output of an open terminal pane, a Board task (title, status, description, result) or a long paste (over 2,000 characters), each shown as a chip. They are sent in the message as `<context kind label>` blocks after `Context attached by the user:`, so the agent sees exactly what was attached and the chips can be shown again from the transcript.
+- **Budget:** when the gateway pauses kalypso at the budget, the message box says why and links to Spend and Resume.
+- Compacting long conversations is part of #127.
+
 ### 4.18 Board (agent tracker)
 - **Tasks** are the unit of work given to one agent (`src-tauri/src/task.rs`, table `tasks`). A task moves `queued → running → review → done`, or ends `failed`. The master agent isn't given tasks; it works from Ask.
 - **Hand-over:** the `Board` follows the supervisor's updates. When an agent has a queued task it starts the agent if it is stopped, waits until it is free (its last message has been answered), and sends the brief (title, description, any review notes) as a message. One task per agent at a time; the rest wait by priority, then age.

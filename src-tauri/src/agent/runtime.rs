@@ -31,7 +31,8 @@ pub struct AgentCtx<'a> {
 /// Something an agent produced, already split into readable pieces.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Event {
-    /// output, text, tool, result, policy, error or status (see `agent_events.kind`).
+    /// output, text, tool, result, policy, error or status (see `agent_events.kind`), or
+    /// delta: part of a reply still being written, forwarded live and never stored.
     pub kind: &'static str,
     pub text: String,
 }
@@ -252,6 +253,8 @@ fn sdk_event(e: Event) -> Event {
     let text = v.get("text").and_then(|t| t.as_str()).unwrap_or_default().to_string();
     let kind = match v.get("t").and_then(|t| t.as_str()) {
         Some("text") => "text",
+        // Part of a reply still being written: shown live, never stored (the full text follows).
+        Some("delta") => "delta",
         Some("tool") => "tool",
         Some("output") => "output",
         // A run that stopped short (turn limit, budget, an error) didn't finish its work.
@@ -367,6 +370,7 @@ mod sdk_tests {
         );
         assert_eq!(ev(r#"{"t":"result","ok":true,"text":"Done · 3 turns"}"#).kind, "result");
         assert_eq!(ev(r#"{"t":"result","text":"Done · 3 turns"}"#).kind, "result");
+        assert_eq!(ev(r#"{"t":"delta","text":"Hel"}"#), Event { kind: "delta", text: "Hel".into() });
         assert_eq!(ClaudeSdkRuntime.encode("hi\nthere"), b"{\"text\":\"hi\\nthere\",\"type\":\"message\"}\n".to_vec());
         assert!(ClaudeSdkRuntime.counts_turns() && !CommandRuntime.counts_turns());
     }

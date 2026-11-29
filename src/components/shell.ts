@@ -22,6 +22,19 @@ export interface Session {
 }
 
 const sessions = new Map<string, Session>();
+/** Each pane's sandbox name, for attaching its output to a chat message. */
+const labels = new Map<string, string>();
+
+/** The open terminal panes and the end of what each shows (#88: terminal output as chat context). */
+export function openTerminals(maxLines = 200, maxChars = 8000): { id: string; label: string; text: string }[] {
+  return [...sessions.entries()].map(([id, s]) => {
+    const b = s.term.buffer.active;
+    const lines: string[] = [];
+    for (let i = Math.max(0, b.length - maxLines); i < b.length; i++) lines.push(b.getLine(i)?.translateToString(true) ?? "");
+    const text = lines.join("\n").trim();
+    return { id, label: labels.get(id) ?? "terminal", text: text.length > maxChars ? `…${text.slice(-maxChars)}` : text };
+  }).filter((t) => t.text);
+}
 
 type TermPrefs = { fontSize: number; cursorStyle: "block" | "bar" | "underline"; scrollback: number };
 let termPrefs: TermPrefs = { fontSize: 12.5, cursorStyle: "block", scrollback: 5000 };
@@ -70,6 +83,9 @@ export function getSession(id: string, theme: Terminal["options"]["theme"], font
 
   const session = isLive() ? liveShell(id, term, fit, el, initial) : simulatedShell(id, term, fit, el, initial);
   sessions.set(id, session);
+  labels.set(id, initial.sandbox?.name ?? "local");
+  const setContext = session.setContext;
+  session.setContext = (c) => { labels.set(id, c.sandbox?.name ?? "local"); setContext(c); };
   return session;
 }
 
@@ -245,4 +261,5 @@ export function disposeSession(id: string) {
   s?.dispose?.();
   s?.term.dispose();
   sessions.delete(id);
+  labels.delete(id);
 }

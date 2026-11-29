@@ -30,7 +30,31 @@ const MAX_OUT = 20000;
 const MAX_TURNS = Number(process.env.KALYPSO_MAX_TURNS) || 200;
 const WORK = process.env.KALYPSO_REPO_DIR || process.env.KALYPSO_CWD || "/work";
 
-const emit = (event) => process.stdout.write(JSON.stringify(event) + "\n");
+// Partial reply text ("delta") is shown live but never stored: it is gathered for a moment and
+// sent as one line, so a fast model doesn't print a line per token. Any other event drops what
+// is still gathered, since the full text it belongs to has arrived (or the reply was cut short).
+const DELTA_MS = 50;
+let gathered = "";
+let gatherTimer = null;
+const write = (event) => process.stdout.write(JSON.stringify(event) + "\n");
+const flushDelta = () => {
+  if (gatherTimer) clearTimeout(gatherTimer);
+  gatherTimer = null;
+  if (gathered) write({ t: "delta", text: gathered });
+  gathered = "";
+};
+const delta = (text) => {
+  if (!text) return;
+  gathered += text;
+  if (gathered.length >= 4000) flushDelta();
+  else if (!gatherTimer) gatherTimer = setTimeout(flushDelta, DELTA_MS);
+};
+const emit = (event) => {
+  if (gatherTimer) clearTimeout(gatherTimer);
+  gatherTimer = null;
+  gathered = "";
+  write(event);
+};
 const clip = (s, n = MAX_OUT) => (s.length > n ? s.slice(0, n) + `\n… (${s.length - n} more characters)` : s);
 const fail = (text, code = 2) => {
   emit({ t: "error", text });
@@ -72,6 +96,76 @@ function post(urlPath, payload, timeoutMs = 600_000) {
         res.setEncoding("utf8");
         res.on("data", (c) => (data += c));
         res.on("end", () => {
+          let parsed = data;
+          try { parsed = JSON.parse(data); } catch { /* not JSON: keep the text */ }
+          resolve({ status: res.statusCode, body: parsed, headers: res.headers });
+        });
+      },
+    );
+    req.setTimeout(timeoutMs, () => req.destroy(new Error(`no answer within ${Math.round(timeoutMs / 1000)} s`)));
+    req.on("error", reject);
+    req.end(body);
+  });
+}
+
+/**
+ * Chat Completions chunks (`stream: true`), put back together as the one message a plain call
+ * returns: `{ choices: [{ message }], usage }`. Each piece of text also goes to `onText`.
+ */
+export function assemble() {
+  const message = { role: "assistant", content: "", tool_calls: [] };
+  let usage;
+  return {
+    chunk(c, onText) {
+      if (c?.usage) usage = c.usage;
+      const d = c?.choices?.[0]?.delta;
+      if (!d) return;
+      if (typeof d.content === "string" && d.content) {
+        message.content += d.content;
+        onText?.(d.content);
+      }
+      for (const t of d.tool_calls ?? []) {
+        const i = Number.isInteger(t.index) ? t.index : message.tool_calls.length;
+        const call = (message.tool_calls[i] ??= { id: "", type: "function", function: { name: "", arguments: "" } });
+        if (t.id) call.id = t.id;
+        if (t.function?.name) call.function.name += t.function.name;
+        if (t.function?.arguments) call.function.arguments += t.function.arguments;
+      }
+    },
+    done() {
+      const tool_calls = message.tool_calls.filter(Boolean);
+      return { choices: [{ message: { role: "assistant", content: message.content || null, ...(tool_calls.length ? { tool_calls } : {}) } }], ...(usage ? { usage } : {}) };
+    },
+  };
+}
+
+/** A streamed model call: like post(), but text goes to `onText` as it arrives. Errors answer as plain JSON. */
+function postStream(urlPath, payload, onText, timeoutMs = 600_000) {
+  return new Promise((resolve, reject) => {
+    const body = JSON.stringify({ ...payload, stream: true });
+    const req = http.request(
+      { ...target, path: urlPath, method: "POST", headers: { authorization: `Bearer ${key}`, "content-type": "application/json", "content-length": Buffer.byteLength(body) } },
+      (res) => {
+        res.setEncoding("utf8");
+        const sse = res.statusCode === 200 && /event-stream/.test(String(res.headers["content-type"] ?? ""));
+        const parts = assemble();
+        let data = "";
+        let buf = "";
+        res.on("data", (c) => {
+          if (!sse) return void (data += c);
+          buf += c;
+          let nl;
+          while ((nl = buf.indexOf("\n")) >= 0) {
+            const line = buf.slice(0, nl).trim();
+            buf = buf.slice(nl + 1);
+            if (!line.startsWith("data:")) continue;
+            const v = line.slice(5).trim();
+            if (!v || v === "[DONE]") continue;
+            try { parts.chunk(JSON.parse(v), onText); } catch { /* a line that isn't JSON: skip it */ }
+          }
+        });
+        res.on("end", () => {
+          if (sse) return resolve({ status: 200, body: parts.done(), headers: res.headers });
           let parsed = data;
           try { parsed = JSON.parse(data); } catch { /* not JSON: keep the text */ }
           resolve({ status: res.statusCode, body: parsed, headers: res.headers });
@@ -265,9 +359,21 @@ function waitFor(res, attempt) {
 }
 
 /** One model call, retried through rate limits and passing server errors, saying so in the transcript. */
+// Replies stream in; a provider that refuses streaming gets plain calls from then on.
+let streaming = process.env.KALYPSO_STREAM !== "0";
+async function call(payload) {
+  if (!streaming) return post(`/${PROVIDER}/chat/completions`, payload);
+  const res = await postStream(`/${PROVIDER}/chat/completions`, payload, delta);
+  if (res.status === 400 && /stream/i.test(JSON.stringify(res.body ?? ""))) {
+    streaming = false;
+    return post(`/${PROVIDER}/chat/completions`, payload);
+  }
+  return res;
+}
+
 async function complete(payload) {
   for (let attempt = 1; ; attempt++) {
-    const res = await post(`/${PROVIDER}/chat/completions`, payload);
+    const res = await call(payload);
     if (res.status === 200 || !RETRY.has(res.status) || attempt >= MAX_ATTEMPTS) return res;
     // A little extra, and a little jitter, so parallel agents don't all come back at once.
     const wait = Math.min(MAX_WAIT_MS, Math.ceil(waitFor(res, attempt) + 500 + Math.random() * 1000));
