@@ -244,3 +244,46 @@ pub fn spawn_approval_settled(app: AppHandle, mut settled: tokio::sync::broadcas
         }
     });
 }
+
+/// The current minute's numbers per namespace (`MetricsTick`), every 2 s (#21).
+pub const METRICS_TICK: &str = "metrics://tick";
+
+/// Monitoring (#21): catch up on gateway usage since the last run, then keep the store current.
+/// Gauges (agents, sandboxes, CPU, memory) are sampled every 15 s; the current minute is rolled
+/// up and sent to the UI every 2 s. Sampling waits on the engine (about a second per sandbox),
+/// so it runs on its own and never holds up the ticks.
+pub fn spawn_metrics(app: AppHandle) {
+    let db = app.state::<AppState>().db.clone();
+    if let Err(e) = crate::metrics::backfill(&db) {
+        tracing::warn!(error = %e, "could not catch up on monitoring");
+    }
+    let sampler = app.clone();
+    tauri::async_runtime::spawn(async move {
+        loop {
+            let state = sampler.state::<AppState>();
+            let minute = crate::metrics::now_minute();
+            for (ns, values) in crate::metrics::states(&state.db).unwrap_or_default() {
+                let _ = crate::metrics::record(&state.db, &ns, minute, &values);
+                if state.rt.available() {
+                    if let Some(load) = crate::metrics::sandbox_load(&state.db, &state.rt, &ns).await {
+                        let _ = crate::metrics::record(&state.db, &ns, minute, &load);
+                    }
+                }
+            }
+            tokio::time::sleep(Duration::from_secs(15)).await;
+        }
+    });
+    tauri::async_runtime::spawn(async move {
+        loop {
+            match crate::metrics::ticks(&db) {
+                Ok(ticks) => {
+                    for t in ticks {
+                        let _ = app.emit(METRICS_TICK, &t);
+                    }
+                }
+                Err(e) => tracing::warn!(error = %e, "could not read this minute's numbers"),
+            }
+            tokio::time::sleep(Duration::from_secs(2)).await;
+        }
+    });
+}

@@ -256,7 +256,8 @@ impl Db {
     }
 
     /// Remove finished runs (with their transcripts) and rule logs older than the retention
-    /// period, spend history older than about 13 months and the audit log after a year; then
+    /// period, spend history older than about 13 months, the audit log after a year and monitoring
+    /// buckets after 30 days; then
     /// give the freed pages back to the file system.
     pub fn prune(&self) -> Result<PruneReport> {
         let days = self.retention_days()?;
@@ -276,6 +277,9 @@ impl Db {
             }
             c.execute("DELETE FROM usage_events WHERE ts < datetime('now', ?1)", [format!("-{USAGE_KEEP_DAYS} days")])?;
             c.execute("DELETE FROM audit_log WHERE ts < datetime('now', ?1)", [format!("-{AUDIT_KEEP_DAYS} days")])?;
+            // Monitoring buckets (#21) are kept 30 days whatever the transcript setting.
+            let oldest = crate::metrics::now_minute() - crate::metrics::RETENTION_DAYS * 1440;
+            c.execute("DELETE FROM metrics WHERE minute < ?1", [oldest])?;
             // incremental_vacuum frees one page per step: step it to the end.
             {
                 let mut st = c.prepare("PRAGMA incremental_vacuum")?;

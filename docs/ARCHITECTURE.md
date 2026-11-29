@@ -310,13 +310,13 @@ The gateway (§4.5) checks the applicable caps before forwarding each request; w
 - **Linked accounts:** GitHub and GitLab OAuth grants can be reused, with the user's consent, as credentials for the matching integrations (§4.13). Their scopes are requested step by step: identity scopes at sign-in, repo scopes only when an integration is added.
 - **Passwords:** hashed with Argon2id on the server, plus email verification and rate-limited sign-in.
 
-### 4.17 Monitoring (shown on the Overview)
-- **Where the data comes from:**
-  - The model gateway: requests, tokens, latency, errors and cost, per agent.
-  - The Docker or Podman stats stream: CPU, memory and network per sandbox.
-  - Supervisor heartbeats: agent liveness.
-- **Storage:** a local time-series store, either SQLite tables bucketed per minute or DuckDB, kept for 30 days. Live updates reach the UI through the `metrics://tick` event every 2 seconds.
-- **Optional export:** OpenTelemetry (OTLP) so teams can send the same metrics to Grafana or Datadog.
+### 4.17 Monitoring (#21, shown on Analytics)
+- **Store:** per-minute buckets in SQLite (`metrics`, migration 0026, `src-tauri/src/metrics.rs`), one row per namespace, minute and key, kept 30 days by the data pruning job.
+- **Where the numbers come from:**
+  - **Counters, rolled up from the gateway's `usage_events` and from `agent_runs`:** requests, errors, tokens, cost and latency (average and p95), runs and crashes per minute. Rolling up rewrites a range from the source rows, so repeating it is harmless. At start, `backfill` catches up from the last bucket.
+  - **Gauges, sampled every 15 s:** agents running and failed, sandboxes running, and CPU and memory summed over the namespace's running sandboxes from the engine's stats endpoint (CPU as `docker stats` computes it, memory without the page cache). Sampling runs on its own task, since each sandbox takes about a second.
+- **Reading:** `metrics_query(ns, keys, minutes, points)` returns evenly spaced points, with `null` where nothing is known; `error_pct` is derived from errors and requests. The current minute is rolled up and sent on `metrics://tick` every 2 s, and the Analytics page re-reads its range on each tick while Live is on.
+- **Not yet:** OpenTelemetry (OTLP) export.
 
 ### 4.17a Ask: chats, streaming and context (#88)
 - **Chats** are stored per namespace (`src-tauri/src/chats.rs`, table `chats`, migration 0022). A chat is a stretch of the master agent's transcript: it begins at `since` and runs until the next chat begins, so starting one copies nothing (`chat_create` also starts a fresh conversation for kalypso). Chats can be renamed, archived (hidden from the list, still found by search), deleted with their part of the transcript, and searched by name and by what was said. Chats that older versions kept in the browser are imported once. `Ctrl/⌘ K` → New chat starts one from anywhere.

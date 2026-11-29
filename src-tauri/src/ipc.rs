@@ -995,3 +995,18 @@ pub async fn agent_continue_from(s: State<'_, AppState>, ns: String, id: String,
     ensure_ns(&s, &ns)?;
     agent::continue_from(&s.db, &s.rt, &s.agents, &ns, &id, &from).await
 }
+
+// ---------- Monitoring (#21) ----------
+
+/// `keys` over the last `minutes` minutes, in `points` buckets; the live minute follows on `metrics://tick`.
+#[tauri::command]
+pub fn metrics_query(
+    s: State<'_, AppState>,
+    ns: String,
+    keys: Vec<String>,
+    minutes: i64,
+    points: usize,
+) -> Result<crate::metrics::MetricsRange> {
+    ensure_ns(&s, &ns)?;
+    crate::metrics::query(&s.db, &ns, &keys, minutes, points)
+}
