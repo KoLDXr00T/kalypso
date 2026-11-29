@@ -288,3 +288,4 @@
 .cv-ctx-none { margin: 0 8px 6px; }
 .cv-ctx-item { display: flex; align-items: center; gap: 8px; width: 100%; padding: 6px 8px; border: 0; border-radius: 7px; background: none; color: var(--text-2); font: inherit; font-size: 12.5px; text-align: left; cursor: pointer; }
 .cv-ctx-item:hover, .cv-ctx-item:focus-visible { background: var(--card-2); color: var(--text); outline: 0; }
+.secret-request { display: flex; flex-direction: column; gap: 10px; }

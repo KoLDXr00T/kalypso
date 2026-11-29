@@ -261,9 +261,7 @@ pub fn secret_list(s: State<'_, AppState>, ns: String) -> Result<Vec<SecretMeta>
 #[tauri::command]
 pub async fn secret_set(s: State<'_, AppState>, ns: String, key: String, value: String, scope: String) -> Result<SecretMeta> {
     ensure_ns(&s, &ns)?;
-    let meta = s.vault.set(&s.db, &ns, &key, &value, &scope)?;
-    sandbox::redeliver_running(&s.db, &s.vault, &s.rt, &ns).await;
-    Ok(meta)
+    crate::ops::secret_set(&s.db, &s.vault, &s.rt, &ns, &key, &value, &scope).await
 }
 
 #[tauri::command]
@@ -437,10 +435,7 @@ pub async fn sandbox_create(s: State<'_, AppState>, ns: String, spec: NewSandbox
 
 #[tauri::command]
 pub async fn sandbox_start(s: State<'_, AppState>, ns: String, id: String) -> Result<SandboxRecord> {
-    let rec = sandbox::start(&s.db, &s.rt, &ns, &id).await?;
-    // The secrets folder is in memory, so it is empty after every (re)start.
-    sandbox::deliver_secrets(&s.db, &s.vault, &s.rt, &ns, &id).await?;
-    Ok(rec)
+    crate::ops::sandbox_start(&s.db, &s.vault, &s.rt, &ns, &id).await
 }
 
 #[tauri::command]
@@ -450,9 +445,7 @@ pub async fn sandbox_pause(s: State<'_, AppState>, ns: String, id: String) -> Re
 
 #[tauri::command]
 pub async fn sandbox_stop(s: State<'_, AppState>, ns: String, id: String) -> Result<SandboxRecord> {
-    // Agents first, so their exit isn't mistaken for a crash and restarted.
-    s.agents.stop_sandbox(&ns, &id, "its sandbox was stopped").await;
-    let rec = sandbox::stop(&s.db, &s.rt, &ns, &id).await?;
+    let rec = crate::ops::sandbox_stop(&s.db, &s.rt, &s.agents, &ns, &id).await?;
     s.forwards.close_sandbox(&id);
     s.terminals.close_sandbox(&ns, &id);
     Ok(rec)
@@ -460,8 +453,7 @@ pub async fn sandbox_stop(s: State<'_, AppState>, ns: String, id: String) -> Res
 
 #[tauri::command]
 pub async fn sandbox_delete(s: State<'_, AppState>, ns: String, id: String) -> Result<()> {
-    s.agents.stop_sandbox(&ns, &id, "its sandbox was deleted").await;
-    sandbox::remove(&s.db, &s.rt, &ns, &id).await?;
+    crate::ops::sandbox_delete(&s.db, &s.rt, &s.agents, &ns, &id).await?;
     s.forwards.close_sandbox(&id);
     s.terminals.close_sandbox(&ns, &id);
     Ok(())
@@ -485,20 +477,13 @@ pub fn agent_create(s: State<'_, AppState>, ns: String, agent: NewAgent) -> Resu
 #[tauri::command]
 pub async fn agent_update(s: State<'_, AppState>, ns: String, id: String, patch: AgentPatch) -> Result<AgentRecord> {
     ensure_ns(&s, &ns)?;
-    // New grants, or a move to another sandbox, change which secrets running sandboxes hold.
-    let regrant = patch.secrets.is_some() || patch.sandbox_id.is_some();
-    let a = agent::update(&s.db, &ns, &id, patch)?;
-    if regrant {
-        sandbox::redeliver_running(&s.db, &s.vault, &s.rt, &ns).await;
-    }
-    Ok(a)
+    crate::ops::agent_update(&s.db, &s.vault, &s.rt, &ns, &id, patch).await
 }
 
 #[tauri::command]
 pub async fn agent_delete(s: State<'_, AppState>, ns: String, id: String) -> Result<()> {
     ensure_ns(&s, &ns)?;
-    s.agents.stop(&ns, &id, "deleted").await?;
-    agent::delete(&s.db, &ns, &id)
+    crate::ops::agent_delete(&s.db, &s.agents, &ns, &id).await
 }
 
 #[tauri::command]
@@ -845,9 +830,7 @@ async fn after_task_change(s: &AppState, t: &crate::task::Task) {
 #[tauri::command]
 pub async fn task_create(s: State<'_, AppState>, ns: String, task: crate::task::NewTask) -> Result<crate::task::Task> {
     ensure_ns(&s, &ns)?;
-    let t = crate::task::create(&s.db, &ns, task)?;
-    after_task_change(&s, &t).await;
-    crate::task::get(&s.db, &ns, &t.id)
+    crate::ops::task_create(&s.db, &s.board, &ns, task).await
 }
 
 #[tauri::command]
@@ -861,9 +844,7 @@ pub async fn task_update(s: State<'_, AppState>, ns: String, id: String, patch: 
 #[tauri::command]
 pub async fn task_move(s: State<'_, AppState>, ns: String, id: String, status: String) -> Result<crate::task::Task> {
     ensure_ns(&s, &ns)?;
-    let t = crate::task::move_to(&s.db, &ns, &id, &status)?;
-    after_task_change(&s, &t).await;
-    crate::task::get(&s.db, &ns, &id)
+    crate::ops::task_move(&s.db, &s.board, &ns, &id, &status).await
 }
 
 /// Approve a task in review, or send it back with notes.

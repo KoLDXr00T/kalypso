@@ -48,7 +48,7 @@ export function useChatPrefs(): [ChatPrefs, (p: Partial<ChatPrefs>) => void] {
 // ---------- The settings window ----------
 
 type Tab = "instructions" | "memory" | "preferences";
-const DEFAULTS: Settings = { instructions: "", style: "balanced", stop_when_done: true, memory: true, stop_crew: true };
+const DEFAULTS: Settings = { instructions: "", style: "balanced", stop_when_done: true, memory: true, stop_crew: true, manage: "full" };
 
 export function ChatSettingsModal({ master, onClose }: { master: Agent | undefined; onClose: () => void }) {
   const { state, dispatch } = useStore();
@@ -136,6 +136,14 @@ export function ChatSettingsModal({ master, onClose }: { master: Agent | undefin
           <div className="cs-row">
             <div className="cs-row-text"><b>Stopping kalypso stops its agents too</b><span>Also when you start a new chat. Its unfinished plan steps are cancelled. Agents you made yourself keep running.</span></div>
             <Toggle on={settings.stop_crew} onChange={(v) => setSettings({ ...settings, stop_crew: v })} label="Stopping kalypso stops its agents" />
+          </div>
+          <div className="cs-row">
+            <div className="cs-row-text"><b>kalypso can change KALYPSO's setup</b><span>Sandboxes, rules, budgets, secrets and plug-ins. It always asks before giving agents more reach. Its crew and plans work either way.</span></div>
+            <div className="segmented">
+              {([["full", "Yes"], ["read", "Read only"], ["off", "No"]] as const).map(([v, label]) => (
+                <button key={v} className={settings.manage === v ? "active" : ""} onClick={() => setSettings({ ...settings, manage: v })}>{label}</button>
+              ))}
+            </div>
           </div>
           <div className="cs-row">
             <div className="cs-row-text"><b>Send with</b><span>The other combination adds a new line.</span></div>

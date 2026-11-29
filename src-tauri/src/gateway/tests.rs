@@ -869,3 +869,132 @@ async fn delivered_secrets_never_reach_the_model_provider() {
             .unwrap();
     assert!(audit.contains("DEPLOY_TOKEN") && audit.contains("STRIPE_KEY"), "{audit}");
 }
+
+// ---------- kx (#146): kalypso runs KALYPSO, with the user's yes for more reach ----------
+
+#[tokio::test]
+async fn kx_asks_before_widening_and_never_sees_secret_values() {
+    let db = Arc::new(Db::open_in_memory().unwrap());
+    db.with(|c| Ok(c.execute_batch("INSERT INTO namespaces (id, name) VALUES ('work','work');")?)).unwrap();
+    let vault = Arc::new(Vault::ephemeral());
+    vault.create_ns_key(&db, "work").unwrap();
+    db.with(|c| {
+        Ok(c.execute_batch(
+            "INSERT INTO sandboxes (id, ns, name, runtime, image, cpu, mem_mb, network) VALUES
+               ('sb-m','work','kalypso','docker','img',1,512,'isolated'), ('sb-w','work','scout','docker','img',1,512,'isolated');",
+        )?)
+    })
+    .unwrap();
+    let agent = |name: &str, sb: &str| crate::agent::NewAgent {
+        name: name.into(),
+        role: Some(format!("{name} role")),
+        runtime: "command".into(),
+        model: None,
+        sandbox_id: Some(sb.into()),
+        command: Some("true".into()),
+        max_turns: None,
+        restart: None,
+        max_restarts: None,
+        repo: None,
+        repo_account: None,
+        effort: None,
+    };
+    let master = crate::agent::create(&db, "work", agent("kalypso", "sb-m")).unwrap();
+    db.with(|c| Ok(c.execute("UPDATE agents SET master = 1 WHERE id = ?1", [&master.id])?)).unwrap();
+    crate::agent::create(&db, "work", agent("scout", "sb-w")).unwrap();
+    let master_key = mint_for_sandbox(&db, "work", "sb-m", "kalypso").unwrap();
+    let worker_key = mint_for_sandbox(&db, "work", "sb-w", "scout").unwrap();
+
+    let gw = Gateway::new(db.clone(), vault.clone(), Pricing::builtin());
+    gw.set_agents(crate::agent::supervisor::Supervisor::new(db.clone(), vault.clone(), crate::sandbox::Runtime::with(vec![])));
+    let mut asks = gw.approvals.subscribe();
+    let app = gw.sandbox_router();
+    let l = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let base = format!("http://{}/_kalypso/kx", l.local_addr().unwrap());
+    tokio::spawn(async move { axum::serve(l, app).await.unwrap() });
+    let http = reqwest::Client::new();
+    let run = |action: &str, body: serde_json::Value| http.post(format!("{base}/{action}")).bearer_auth(&master_key).json(&body).send();
+
+    // Only the master agent, and it can list what it may do.
+    assert_eq!(http.get(&base).bearer_auth(&worker_key).send().await.unwrap().status(), 403);
+    let r = http.post(format!("{base}/budget.show")).bearer_auth(&worker_key).json(&serde_json::json!({})).send().await.unwrap();
+    assert_eq!(r.status(), 403);
+    let actions: Vec<serde_json::Value> = http.get(&base).bearer_auth(&master_key).send().await.unwrap().json().await.unwrap();
+    let secret = actions.iter().find(|a| a["command"].as_str().unwrap().starts_with("kx secret request")).unwrap();
+    assert_eq!(secret["approval"], "yes");
+    assert_eq!(run("nope.nope", serde_json::json!({})).await.unwrap().status(), 404);
+
+    // Narrowing goes ahead: a blocking rule, a first monthly limit.
+    let r = run("rule.add", serde_json::json!({ "name": "No prod", "rule": "Never touch production" })).await.unwrap();
+    assert_eq!(r.status(), 200);
+    let r = run("budget.limit", serde_json::json!({ "usd": 5.0 })).await.unwrap();
+    assert_eq!(r.status(), 200);
+    assert!(asks.try_recv().is_err(), "nothing was asked");
+
+    // Widening waits: a no changes nothing.
+    let pending = tokio::spawn(run("budget.limit", serde_json::json!({ "usd": 50.0 })));
+    let req = asks.recv().await.unwrap();
+    assert_eq!(req.policy_id, super::kx::POLICY_ID);
+    assert!(req.action.contains("raise the monthly limit"), "{}", req.action);
+    gw.approvals.decide("work", &req.id, false, false).unwrap();
+    let r = pending.await.unwrap().unwrap();
+    assert_eq!(r.status(), 403);
+    assert!(r.text().await.unwrap().contains("said no"));
+    assert_eq!(crate::budget::get(&db, "work").unwrap().monthly_limit, 5_000_000);
+
+    // A yes goes through.
+    let pending = tokio::spawn(run("rule.delete", serde_json::json!({ "id": "No prod" })));
+    let req = asks.recv().await.unwrap();
+    assert!(req.action.contains("delete rule \"No prod\""));
+    gw.approvals.decide("work", &req.id, true, false).unwrap();
+    assert_eq!(pending.await.unwrap().unwrap().status(), 200);
+    assert!(crate::policy::list(&db, "work").unwrap().iter().all(|p| p.name != "No prod"));
+
+    // A secret: the user adds the value in the app (here, straight into the vault), then says yes.
+    let pending = tokio::spawn(run("secret.request", serde_json::json!({ "name": "STRIPE_KEY", "why": "for the billing tests" })));
+    let req = asks.recv().await.unwrap();
+    assert_eq!(req.policy_id, super::kx::SECRET_POLICY_ID);
+    assert_eq!(req.action, super::kx::secret_request_action("STRIPE_KEY", "agent"));
+    vault.set(&db, "work", "STRIPE_KEY", "sk_live_value", "agent").unwrap();
+    gw.approvals.decide("work", &req.id, true, false).unwrap();
+    let r = pending.await.unwrap().unwrap();
+    assert_eq!(r.status(), 200);
+    let body = r.text().await.unwrap();
+    assert!(body.contains("\"added\":true") && !body.contains("sk_live_value"), "{body}");
+    let listed = run("secret.list", serde_json::json!({})).await.unwrap().text().await.unwrap();
+    assert!(listed.contains("STRIPE_KEY") && !listed.contains("sk_live_value"), "{listed}");
+    // Approved without adding it: kalypso is told it isn't there.
+    let pending = tokio::spawn(run("secret.request", serde_json::json!({ "name": "OTHER_KEY" })));
+    let req = asks.recv().await.unwrap();
+    gw.approvals.decide("work", &req.id, true, false).unwrap();
+    assert_eq!(pending.await.unwrap().unwrap().status(), 409);
+    // Bad names, provider keys, and secrets that exist are refused before asking.
+    assert_eq!(run("secret.request", serde_json::json!({ "name": "lower" })).await.unwrap().status(), 400);
+    assert_eq!(run("secret.request", serde_json::json!({ "name": "OPENAI", "scope": "gateway" })).await.unwrap().status(), 400);
+    assert_eq!(run("secret.request", serde_json::json!({ "name": "STRIPE_KEY" })).await.unwrap().status(), 409);
+    assert!(asks.try_recv().is_err());
+
+    // Read-only: looking works, changing is refused with the reason; off refuses everything.
+    let set = |manage: &str| {
+        let s = crate::prompts::ChatSettings { manage: manage.into(), ..Default::default() };
+        crate::prompts::set_chat_settings(&db, "work", s).unwrap();
+    };
+    set("read");
+    assert_eq!(run("budget.show", serde_json::json!({})).await.unwrap().status(), 200);
+    let r = run("rule.add", serde_json::json!({ "name": "x", "rule": "y" })).await.unwrap();
+    assert_eq!(r.status(), 403);
+    assert!(r.text().await.unwrap().contains("read-only"));
+    set("off");
+    assert_eq!(run("budget.show", serde_json::json!({})).await.unwrap().status(), 403);
+    set("full");
+
+    // Every change is audited under kalypso's name.
+    let audit = db.audit_list(Some("work"), Some("kx."), 50).unwrap();
+    for action in ["kx.rule.add", "kx.budget.limit", "kx.rule.delete", "kx.secret.request", "kx.denied"] {
+        assert!(
+            audit.iter().any(|a| a.action == action && a.actor == "kalypso"),
+            "{action} in {:?}",
+            audit.iter().map(|a| &a.action).collect::<Vec<_>>()
+        );
+    }
+}

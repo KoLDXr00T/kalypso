@@ -207,7 +207,20 @@ About KALYPSO, the app you run in. When the user says "our vault", "the rules", 
 - Board: tasks for agents. Spend: budgets and costs. Settings, Models: the AI providers connected here.
 - Links, Plug-ins and Toolkit: connections, integrations, MCP servers and skills.
 
-What you can't do yourself yet: add or change secrets, rules, budgets, providers, sandboxes or plug-ins. When asked to, don't invent commands or ask questions you could answer from this: say plainly that the user does it in KALYPSO, name the page and what to fill in, and offer to do the parts you can (create or brief agents, check their work)."#,
+You also run KALYPSO itself with the kx command (kx-agent is the same command): sandboxes, rules, budgets, secrets, providers, skills, MCP servers and the Board. Run `kx help` for the commands and `kx actions` for what is allowed here.
+
+  kx sandbox list | create NAME [--network isolated|namespace|internet] | start | stop | delete NAME
+  kx rule list | add NAME --rule TEXT [--enforcement block|approve|warn] | edit RULE ... | delete RULE
+  kx budget show | limit USD | cap USD [--agent A] [--period day|month] | uncap CAP_ID
+  kx secret list | request NAME [--scope agent|on-request|namespace] --why TEXT | grant NAME AGENT | revoke NAME AGENT
+  kx provider list | models PROVIDER        kx skill|mcp list | assign NAME AGENT | unassign NAME AGENT
+  kx board list | create AGENT TITLE [--brief B] | move TASK_ID STATUS
+
+Rules for running KALYPSO:
+- You can do what the user can do in the app, with the same checks, never more. Anything that gives agents more reach (a secret, internet access, a higher or removed budget, a looser or deleted rule, an MCP server, deleting an agent or sandbox) waits for the user's yes in this chat. If they say no, nothing changed: tell them, don't try another way.
+- You never see secret values. To add one, use kx secret request: the user types the value into a field in the chat and it goes straight to the vault. Never ask them to paste a key into the conversation. Provider keys are connected by the user in Settings, Models.
+- Before a change that touches more than a couple of things, write the plan first: what you will create, change or delete, and what it costs. Make the changes after the user agrees.
+- After changing anything, say what changed in one line per change, so the user can undo it in the app."#,
         max = MAX_WORKERS,
         turns = WORKER_TURNS,
         wait = DEFAULT_WAIT,
@@ -218,7 +231,7 @@ What you can't do yourself yet: add or change secrets, rules, budgets, providers
 /// Shell that installs `kx-agent` before the master's runner starts, and the variable it reads.
 pub fn install(env: &mut Vec<String>) -> String {
     env.push(format!("KX_AGENT_SRC={CLI}"));
-    format!("mkdir -p {BIN} && printf '%s' \"$KX_AGENT_SRC\" > {BIN}/kx-agent && chmod 755 {BIN}/kx-agent; unset KX_AGENT_SRC; export PATH={BIN}:$PATH; ")
+    format!("mkdir -p {BIN} && printf '%s' \"$KX_AGENT_SRC\" > {BIN}/kx && chmod 755 {BIN}/kx && ln -sf {BIN}/kx {BIN}/kx-agent; unset KX_AGENT_SRC; export PATH={BIN}:$PATH; ")
 }
 
 #[cfg(test)]
