@@ -12,6 +12,7 @@ import { Pecten } from "../components/Pecten";
 import { Logo } from "../components/Logo";
 import { ChatSettingsModal } from "../components/ChatSettings";
 import { PlanCards } from "../components/PlanCards";
+import { ChangeCards } from "../components/ChangeCards";
 import { ChatApprovals } from "../components/ChatApprovals";
 import { CLAUDE_MODELS, ConnectProvider, modelLabel, providerModels, useModelChoices, useProviders } from "../components/Providers";
 import type { ModelProvider } from "../bindings/ModelProvider";
@@ -242,7 +243,7 @@ export function Chat() {
           toLatest={() => setOpenId(null)}
           send={convo.send}
           hasKey={!live || (master ? connected.some((p) => p.id === providerOf(master.model)) : connected.length > 0)}
-          plans={<><ChatApprovals ns={state.ns} /><PlanCards ns={state.ns} since={chats[open]?.since ?? ""} until={chats[open + 1]?.since ?? ""} agents={team} /></>}
+          plans={<><ChatApprovals ns={state.ns} /><PlanCards ns={state.ns} since={chats[open]?.since ?? ""} until={chats[open + 1]?.since ?? ""} agents={team} /><ChangeCards ns={state.ns} since={chats[open]?.since ?? ""} until={chats[open + 1]?.since ?? ""} masterId={master?.id} /></>}
         />
       )}
       <aside className="chat-side" aria-label="Chats and agents">

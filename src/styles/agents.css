@@ -149,3 +149,10 @@
 .plan-steer { display: flex; gap: 8px; padding: 8px 12px 12px; border-top: 1px solid var(--line); }
 .plan-steer .input { flex: 1; min-width: 0; font-size: 13px; }
 .plan-reassign { font-size: 12px; padding: 3px 6px; height: auto; }
+
+/* kalypso's changes to KALYPSO, with Undo (#146) */
+.kx-change-list { list-style: none; margin: 0; padding: 0 14px 10px; display: grid; gap: 2px; }
+.kx-change-list li { display: flex; align-items: center; gap: 10px; min-height: 30px; font-size: 13px; color: var(--text-2); border-top: 1px solid var(--line); }
+.kx-change-list li:first-child { border-top: 0; }
+.kx-change-text { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--text); }
+.kx-change-list li.undone .kx-change-text { color: var(--text-3); text-decoration: line-through; }

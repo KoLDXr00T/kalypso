@@ -68,7 +68,11 @@ const KX_USAGE = `usage: kx AREA VERB ...   (every change is checked like in the
   kx skill list | assign SKILL AGENT | unassign SKILL AGENT
   kx mcp list | assign SERVER AGENT | unassign SERVER AGENT
   kx board list | move TASK_ID queued|review|done|failed
-  kx board create AGENT TITLE [--brief B] [--priority low|normal|high]`;
+  kx board create AGENT TITLE [--brief B] [--priority low|normal|high]
+  kx board review TASK_ID approve|changes [--note TEXT]
+  kx prompt list | assign PROMPT AGENT | unassign PROMPT AGENT
+  kx prompt create NAME --content TEXT [--kind instruction|persona] [--description D]
+  kx insight spend [--days N] | audit [--limit N]`;
 
 const PROG = path.basename(process.argv[1] || "kx-agent").replace(/\.mjs$/, "");
 
@@ -207,12 +211,27 @@ function kxAction(area, verb, pos, flags) {
       return ["board.create", { agent: need(0, "the agent"), title: need(1, "the task's title"), brief: opt(flags.brief), priority: opt(flags.priority) }];
     case "board move":
       return ["board.move", { id: need(0, "the task's id"), status: need(1, "where to move it") }];
+    case "board review": {
+      const verdict = need(1, "approve or changes");
+      if (verdict !== "approve" && verdict !== "changes") die(`say approve or changes, not "${verdict}"`);
+      return ["board.review", { id: need(0, "the task's id"), approve: verdict === "approve", note: flags.note ?? "" }];
+    }
+    case "prompt list":
+      return ["prompt.list", {}];
+    case "prompt create":
+      return ["prompt.create", { name: need(0, "its name"), content: flags.content ?? die("say what it says with --content"), kind: opt(flags.kind), description: opt(flags.description) }];
+    case "prompt assign": case "prompt unassign":
+      return ["prompt.assign", { name: need(0, "the Playbook entry"), agent: need(1, "the agent"), on: verb === "assign" }];
+    case "insight spend":
+      return ["insight.spend", { days: flags.days && usd(flags.days) }];
+    case "insight audit":
+      return ["insight.audit", { limit: flags.limit && usd(flags.limit) }];
     default:
       return die(`kx has no "${key}"\n\n${KX_USAGE}`);
   }
 }
 
-const AREAS = ["sandbox", "rule", "budget", "secret", "provider", "skill", "mcp", "board"];
+const AREAS = ["sandbox", "rule", "budget", "secret", "provider", "skill", "mcp", "board", "prompt", "insight"];
 if (cmd === "actions" || AREAS.includes(cmd)) {
   try {
     if (cmd === "actions") {

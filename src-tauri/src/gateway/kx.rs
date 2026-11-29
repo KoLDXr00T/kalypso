@@ -33,6 +33,7 @@ use super::agents::{caller, error, fail};
 use super::Gateway;
 use crate::agent::supervisor::Supervisor;
 use crate::agent::{self, AgentPatch, AgentRecord};
+use crate::kx_changes::Undo;
 use crate::policy::{self, Answer, ApprovalRequest, Policy, Spec};
 use crate::sandbox::{self, NewSandbox, SandboxRecord};
 use crate::vault::SecretMeta;
@@ -119,6 +120,12 @@ const ACTIONS: &[Action] = &[
     Action("kx board list", "tasks on the Board", Asks::Never),
     Action("kx board create AGENT TITLE [--brief B] [--priority low|normal|high]", "a task for one agent", Asks::Never),
     Action("kx board move TASK_ID queued|review|done|failed", "move a task", Asks::Never),
+    Action("kx board review TASK_ID approve|changes [--note TEXT]", "approve a task in review, or send it back with notes", Asks::Never),
+    Action("kx prompt list", "the Playbook: instructions and personas, and who has them", Asks::Never),
+    Action("kx prompt create NAME --content TEXT [--kind instruction|persona] [--description D]", "add one to the Playbook", Asks::Never),
+    Action("kx prompt assign|unassign PROMPT AGENT", "give an agent a Playbook entry, or take it away", Asks::Never),
+    Action("kx insight spend [--days N]", "spend and tokens by model and by agent", Asks::Never),
+    Action("kx insight audit [--limit N]", "the latest changes in this namespace, and who made them", Asks::Never),
 ];
 
 /// `GET /_kalypso/kx`: what kalypso can do here, and what waits for the user.
@@ -210,6 +217,12 @@ async fn dispatch(cx: &Kx, action: &str, body: &[u8]) -> Out {
         "board.list" => board_list(cx),
         "board.create" => board_create(cx, args(body)?).await,
         "board.move" => board_move(cx, args(body)?).await,
+        "board.review" => board_review(cx, args(body)?).await,
+        "prompt.list" => prompt_list(cx),
+        "prompt.create" => prompt_create(cx, args(body)?),
+        "prompt.assign" => prompt_assign(cx, args(body)?),
+        "insight.spend" => insight_spend(cx, args(body)?),
+        "insight.audit" => insight_audit(cx, args(body)?),
         other => Err(fail(StatusCode::NOT_FOUND, format!("kx has no action {other}. See what it can do with: kx actions"))),
     }
 }
@@ -235,6 +248,14 @@ impl Kx {
     /// One `kx.<action>` audit entry under kalypso's name.
     fn audit(&self, action: &str, target: &str) {
         let _ = self.gw.db.audit(Some(self.ns()), &self.me.name, &format!("kx.{action}"), target);
+    }
+
+    /// Audit a change and record it for Ask's change cards, with how to undo it (or why it can't be).
+    fn changed(&self, action: &str, target: &str, summary: String, undo: Option<Undo>, why_not: &str) {
+        self.audit(action, target);
+        if let Err(e) = crate::kx_changes::record(&self.gw.db, self.ns(), action, &summary, undo, why_not) {
+            tracing::warn!(error = %e, action, "could not record kalypso's change");
+        }
     }
 
     fn rt(&self) -> std::result::Result<crate::sandbox::Runtime, Response> {
@@ -423,8 +444,9 @@ async fn agent_edit(cx: &Kx, req: AgentEdit) -> Out {
         }
         patch.sandbox_id = Some(sb.id);
     }
+    let before = Undo::agent(&a);
     let updated = ops::agent_update(&cx.gw.db, &cx.gw.vault, &rt, cx.ns(), &a.id, patch).await.map_err(error)?;
-    cx.audit("agent.edit", &updated.name);
+    cx.changed("agent.edit", &updated.name, format!("Changed agent {}", updated.name), Some(before), "");
     cx.sup.announce(cx.ns(), &updated.id);
     let sandboxes = sandbox::list(&cx.gw.db, cx.ns()).unwrap_or_default();
     Ok(agent_view(&updated, &sandboxes))
@@ -490,7 +512,8 @@ async fn sandbox_create(cx: &Kx, req: SandboxNew) -> Out {
         .await?;
     }
     let sb = sandbox::create(&cx.gw.db, &rt, cx.ns(), spec).await.map_err(error)?;
-    cx.audit("sandbox.create", &format!("{} ({})", sb.name, sb.network));
+    let what = format!("{} ({})", sb.name, sb.network);
+    cx.changed("sandbox.create", &what, format!("Created sandbox {what}"), Some(Undo::DeleteSandbox { id: sb.id.clone() }), "");
     Ok(sandbox_view(&sb, &[]))
 }
 
@@ -498,7 +521,7 @@ async fn sandbox_start(cx: &Kx, req: Named) -> Out {
     let sb = cx.sandbox(&req.name)?;
     let rt = cx.rt()?;
     let rec = ops::sandbox_start(&cx.gw.db, &cx.gw.vault, &rt, cx.ns(), &sb.id).await.map_err(error)?;
-    cx.audit("sandbox.start", &rec.name);
+    cx.changed("sandbox.start", &rec.name, format!("Started sandbox {}", rec.name), Some(Undo::StopSandbox { id: rec.id.clone() }), "");
     Ok(sandbox_view(&rec, &cx.agents()?))
 }
 
@@ -510,7 +533,7 @@ async fn sandbox_stop(cx: &Kx, req: Named) -> Out {
     let rt = cx.rt()?;
     let rec = ops::sandbox_stop(&cx.gw.db, &rt, &cx.sup, cx.ns(), &sb.id).await.map_err(error)?;
     cx.gw.sandbox_gone(cx.ns(), &sb.id);
-    cx.audit("sandbox.stop", &rec.name);
+    cx.changed("sandbox.stop", &rec.name, format!("Stopped sandbox {}", rec.name), Some(Undo::StartSandbox { id: rec.id.clone() }), "");
     Ok(sandbox_view(&rec, &cx.agents()?))
 }
 
@@ -530,7 +553,7 @@ async fn sandbox_delete(cx: &Kx, req: Named) -> Out {
     cx.ask(&format!("delete sandbox {}", sb.name), &why).await?;
     ops::sandbox_delete(&cx.gw.db, &rt, &cx.sup, cx.ns(), &sb.id).await.map_err(error)?;
     cx.gw.sandbox_gone(cx.ns(), &sb.id);
-    cx.audit("sandbox.delete", &sb.name);
+    cx.changed("sandbox.delete", &sb.name, format!("Deleted sandbox {}", sb.name), None, "its files are gone");
     Ok(json!({ "deleted": sb.name }))
 }
 
@@ -600,7 +623,13 @@ async fn rule_add(cx: &Kx, req: RuleNew) -> Out {
         .await?;
     }
     let p = policy::create(&cx.gw.db, cx.ns(), new).map_err(error)?;
-    cx.audit("rule.add", &p.name);
+    cx.changed(
+        "rule.add",
+        &p.name,
+        format!("Added rule \"{}\" ({})", p.name, p.enforcement),
+        Some(Undo::DeleteRule { id: p.id.clone() }),
+        "",
+    );
     Ok(rule_view(&p))
 }
 
@@ -656,7 +685,7 @@ async fn rule_edit(cx: &Kx, req: RuleEdit) -> Out {
     }
     let patch = policy::PolicyPatch { name: req.name, rule: req.rule, enforcement: req.enforcement, enabled: req.enabled, spec: req.spec };
     let updated = policy::update(&cx.gw.db, cx.ns(), &p.id, patch).map_err(error)?;
-    cx.audit("rule.edit", &updated.name);
+    cx.changed("rule.edit", &updated.name, format!("Changed rule \"{}\"", updated.name), Some(Undo::rule(&p)), "");
     Ok(rule_view(&updated))
 }
 
@@ -669,7 +698,7 @@ async fn rule_delete(cx: &Kx, req: RuleRef) -> Out {
     let p = cx.rule(&req.id)?;
     cx.ask(&format!("delete rule \"{}\"", p.name), &format!("it stops checking: {}", p.rule)).await?;
     policy::delete(&cx.gw.db, cx.ns(), &p.id).map_err(error)?;
-    cx.audit("rule.delete", &p.name);
+    cx.changed("rule.delete", &p.name, format!("Deleted rule \"{}\"", p.name), Some(Undo::recreate_rule(&p)), "");
     Ok(json!({ "deleted": p.name }))
 }
 
@@ -723,7 +752,10 @@ async fn budget_limit(cx: &Kx, req: Limit) -> Out {
         cx.ask(&what, "agents in this namespace may spend more").await?;
     }
     let b = budget::set(&cx.gw.db, cx.ns(), new, old.alert_at).map_err(error)?;
-    cx.audit("budget.limit", &budget::usd(b.monthly_limit));
+    let was = if old.monthly_limit > 0 { budget::usd(old.monthly_limit) } else { "none".into() };
+    let now = if b.monthly_limit > 0 { budget::usd(b.monthly_limit) } else { "none".into() };
+    let undo = Undo::SetLimit { monthly_limit: old.monthly_limit, alert_at: old.alert_at };
+    cx.changed("budget.limit", &budget::usd(b.monthly_limit), format!("Monthly limit {was} to {now}"), Some(undo), "");
     Ok(json!({ "monthly_limit_usd": dollars(b.monthly_limit), "alert_at": b.alert_at }))
 }
 
@@ -764,7 +796,14 @@ fn budget_cap(cx: &Kx, req: Cap) -> Out {
         downgrade_to: req.downgrade_to,
     };
     let r = budget::create_rule(&cx.gw.db, cx.ns(), rule).map_err(error)?;
-    cx.audit("budget.cap", &format!("{} {} {}", r.target, r.period, budget::usd(r.cap)));
+    let what = format!("{} {} {}", r.target, r.period, budget::usd(r.cap));
+    cx.changed(
+        "budget.cap",
+        &what,
+        format!("Added a {} {} cap", budget::usd(r.cap), r.period),
+        Some(Undo::RemoveCap { id: r.id.clone() }),
+        "",
+    );
     Ok(json!({ "id": r.id, "target": r.target, "period": r.period, "cap_usd": dollars(r.cap), "action": r.action }))
 }
 
@@ -776,7 +815,7 @@ async fn budget_uncap(cx: &Kx, req: RuleRef) -> Out {
         .ok_or_else(|| fail(StatusCode::NOT_FOUND, format!("there is no cap {}. See them with: kx budget show", req.id)))?;
     cx.ask(&format!("remove the {} {} cap on {}", budget::usd(r.cap), r.period, r.target), "what it capped may spend more").await?;
     budget::delete_rule(&cx.gw.db, cx.ns(), &r.id).map_err(error)?;
-    cx.audit("budget.uncap", &r.id);
+    cx.changed("budget.uncap", &r.id, format!("Removed the {} {} cap", budget::usd(r.cap), r.period), Some(Undo::recreate_cap(&r)), "");
     Ok(json!({ "deleted": r.id }))
 }
 
@@ -835,7 +874,8 @@ async fn secret_request(cx: &Kx, req: SecretAsk) -> Out {
     let meta = cx.secret(&name).map_err(|_| {
         fail(StatusCode::CONFLICT, format!("The user approved but {name} isn't in the vault yet. Ask them to add it in Vault."))
     })?;
-    cx.audit("secret.request", &format!("{} ({})", meta.key, meta.scope));
+    let what = format!("{} ({})", meta.key, meta.scope);
+    cx.changed("secret.request", &what, format!("You added secret {what}"), None, "you added it; remove it in Vault");
     Ok(json!({ "name": meta.key, "scope": meta.scope, "added": true }))
 }
 
@@ -867,8 +907,11 @@ async fn secret_grant(cx: &Kx, req: SecretGrant, on: bool) -> Out {
         ids.push(s.id.clone());
     }
     let patch = AgentPatch { secrets: Some(ids), ..Default::default() };
+    let before = Undo::agent(&a);
     ops::agent_update(&cx.gw.db, &cx.gw.vault, &rt, cx.ns(), &a.id, patch).await.map_err(error)?;
-    cx.audit(if on { "secret.grant" } else { "secret.revoke" }, &format!("{} {} {}", s.key, if on { "to" } else { "from" }, a.name));
+    let what = format!("{} {} {}", s.key, if on { "to" } else { "from" }, a.name);
+    let summary = if on { format!("Gave secret {what}") } else { format!("Took secret {what}") };
+    cx.changed(if on { "secret.grant" } else { "secret.revoke" }, &what, summary, Some(before), "");
     Ok(json!({ "name": s.key, "agent": a.name, "granted": on }))
 }
 
@@ -934,10 +977,10 @@ fn skill_assign(cx: &Kx, req: Assign) -> Out {
         .ok_or_else(|| fail(StatusCode::NOT_FOUND, format!("there is no skill called {}. See them with: kx skill list", req.name)))?;
     let a = cx.agent(&req.agent)?;
     let s = skills::assign(&cx.gw.db, cx.ns(), &s.id, &a.id, req.on).map_err(error)?;
-    cx.audit(
-        if req.on { "skill.assign" } else { "skill.unassign" },
-        &format!("{} {} {}", s.name, if req.on { "to" } else { "from" }, a.name),
-    );
+    let what = format!("{} {} {}", s.name, if req.on { "to" } else { "from" }, a.name);
+    let undo = Undo::AssignSkill { skill_id: s.id.clone(), agent_id: a.id.clone(), on: !req.on };
+    let summary = if req.on { format!("Gave skill {what}") } else { format!("Took skill {what}") };
+    cx.changed(if req.on { "skill.assign" } else { "skill.unassign" }, &what, summary, Some(undo), "");
     Ok(json!({ "name": s.name, "agents": cx.names(&s.agents) }))
 }
 
@@ -966,7 +1009,10 @@ async fn mcp_assign(cx: &Kx, req: Assign) -> Out {
             .await?;
     }
     let s = mcp::assign(&cx.gw.db, cx.ns(), &s.id, &a.id, req.on).map_err(error)?;
-    cx.audit(if req.on { "mcp.assign" } else { "mcp.unassign" }, &format!("{} {} {}", s.name, if req.on { "to" } else { "from" }, a.name));
+    let what = format!("{} {} {}", s.name, if req.on { "to" } else { "from" }, a.name);
+    let undo = Undo::AssignMcp { server_id: s.id.clone(), agent_id: a.id.clone(), on: !req.on };
+    let summary = if req.on { format!("Gave MCP server {what}") } else { format!("Took MCP server {what}") };
+    cx.changed(if req.on { "mcp.assign" } else { "mcp.unassign" }, &what, summary, Some(undo), "");
     Ok(json!({ "name": s.name, "agents": cx.names(&s.agents) }))
 }
 
@@ -1008,7 +1054,13 @@ async fn board_create(cx: &Kx, req: TaskNew) -> Out {
         max_attempts: None,
     };
     let t = ops::task_create(&cx.gw.db, &board, cx.ns(), new).await.map_err(error)?;
-    cx.audit("board.create", &t.title);
+    cx.changed(
+        "board.create",
+        &t.title,
+        format!("Added task \"{}\" for {}", t.title, a.name),
+        Some(Undo::DeleteTask { id: t.id.clone() }),
+        "",
+    );
     Ok(task_view(&t, &cx.agents()?))
 }
 
@@ -1020,7 +1072,296 @@ struct TaskMove {
 
 async fn board_move(cx: &Kx, req: TaskMove) -> Out {
     let board = cx.board()?;
+    let was = task::get(&cx.gw.db, cx.ns(), req.id.trim()).map_err(error)?.status;
     let t = ops::task_move(&cx.gw.db, &board, cx.ns(), req.id.trim(), req.status.trim()).await.map_err(error)?;
-    cx.audit("board.move", &format!("{} to {}", t.title, t.status));
+    let what = format!("{} to {}", t.title, t.status);
+    let (undo, why_not) = if was == "running" {
+        (None, "it was running; only the Board starts tasks")
+    } else {
+        (Some(Undo::MoveTask { id: t.id.clone(), status: was }), "")
+    };
+    cx.changed("board.move", &what, format!("Moved \"{}\" to {}", t.title, t.status), undo, why_not);
     Ok(task_view(&t, &cx.agents()?))
+}
+
+#[derive(Deserialize)]
+struct TaskReview {
+    id: String,
+    approve: bool,
+    #[serde(default)]
+    note: String,
+}
+
+async fn board_review(cx: &Kx, req: TaskReview) -> Out {
+    let board = cx.board()?;
+    let t = task::review(&cx.gw.db, cx.ns(), req.id.trim(), req.approve, &req.note).map_err(error)?;
+    board.changed(cx.ns());
+    board.pump(cx.ns(), &t.agent_id).await;
+    let t = task::get(&cx.gw.db, cx.ns(), &t.id).map_err(error)?;
+    let (what, summary) = if req.approve {
+        (format!("{} approved", t.title), format!("Approved \"{}\"", t.title))
+    } else {
+        (format!("{} sent back", t.title), format!("Sent \"{}\" back with notes", t.title))
+    };
+    let (undo, why_not) = if t.status == "running" {
+        (None, "it was handed to its agent again")
+    } else {
+        (Some(Undo::MoveTask { id: t.id.clone(), status: "review".into() }), "")
+    };
+    cx.changed("board.review", &what, summary, undo, why_not);
+    Ok(task_view(&t, &cx.agents()?))
+}
+
+// ---------- Playbook ----------
+
+fn prompt_list(cx: &Kx) -> Out {
+    let all = crate::prompts::list(&cx.gw.db, cx.ns()).map_err(error)?;
+    Ok(json!(all
+        .iter()
+        .map(|p| json!({ "name": p.name, "kind": p.kind, "description": p.description, "agents": cx.names(&p.agents) }))
+        .collect::<Vec<_>>()))
+}
+
+#[derive(Deserialize)]
+struct PromptNew {
+    name: String,
+    content: String,
+    #[serde(default)]
+    kind: Option<String>,
+    #[serde(default)]
+    description: Option<String>,
+}
+
+fn prompt_create(cx: &Kx, req: PromptNew) -> Out {
+    let input = crate::prompts::PromptInput {
+        id: None,
+        name: req.name,
+        kind: req.kind.unwrap_or_else(|| "instruction".into()),
+        description: req.description.unwrap_or_default(),
+        content: req.content,
+        agents: vec![],
+    };
+    let p = crate::prompts::save(&cx.gw.db, cx.ns(), input).map_err(error)?;
+    cx.changed(
+        "prompt.create",
+        &p.name,
+        format!("Added {} \"{}\" to the Playbook", p.kind, p.name),
+        Some(Undo::DeletePrompt { id: p.id.clone() }),
+        "",
+    );
+    Ok(json!({ "name": p.name, "kind": p.kind }))
+}
+
+fn prompt_assign(cx: &Kx, req: Assign) -> Out {
+    let p = crate::prompts::list(&cx.gw.db, cx.ns())
+        .map_err(error)?
+        .into_iter()
+        .find(|p| p.name == req.name.trim() || p.id == req.name.trim())
+        .ok_or_else(|| {
+            fail(StatusCode::NOT_FOUND, format!("there is nothing called {} in the Playbook. See it with: kx prompt list", req.name))
+        })?;
+    let a = cx.agent(&req.agent)?;
+    crate::prompts::assign(&cx.gw.db, cx.ns(), &p.id, &a.id, req.on).map_err(error)?;
+    let what = format!("{} {} {}", p.name, if req.on { "to" } else { "from" }, a.name);
+    let undo = Undo::AssignPrompt { prompt_id: p.id.clone(), agent_id: a.id.clone(), on: !req.on };
+    let summary = if req.on {
+        format!("Gave \"{}\" to {} (from its next start)", p.name, a.name)
+    } else {
+        format!("Took \"{}\" from {}", p.name, a.name)
+    };
+    cx.changed(if req.on { "prompt.assign" } else { "prompt.unassign" }, &what, summary, Some(undo), "");
+    Ok(json!({ "name": p.name, "agent": a.name, "assigned": req.on }))
+}
+
+// ---------- Insight ----------
+
+#[derive(Deserialize)]
+struct Days {
+    #[serde(default)]
+    days: Option<u32>,
+}
+
+fn insight_spend(cx: &Kx, req: Days) -> Out {
+    let days = req.days.unwrap_or(7).clamp(1, 90);
+    let s = super::summary(&cx.gw.db, Some(cx.ns()), days).map_err(error)?;
+    Ok(json!({ "days": days, "totals": s.totals, "by_model": s.by_model, "by_agent": s.by_source }))
+}
+
+#[derive(Deserialize)]
+struct Limit2 {
+    #[serde(default)]
+    limit: Option<u32>,
+}
+
+fn insight_audit(cx: &Kx, req: Limit2) -> Out {
+    let entries = cx.gw.db.audit_list(Some(cx.ns()), None, req.limit.unwrap_or(30).clamp(1, 100)).map_err(error)?;
+    Ok(json!(entries.iter().map(|e| json!({ "at": e.ts, "who": e.actor, "action": e.action, "target": e.target })).collect::<Vec<_>>()))
+}
+
+/// Anything the app can do is either reachable by kalypso, or listed here as the user's own, with
+/// why (#146). A new IPC command fails this test until it is put in one list or the other.
+#[cfg(test)]
+mod parity {
+    /// App command → how kalypso does the same (a `kx` action, or a `kx agent`/plan command).
+    const REACHABLE: &[(&str, &str)] = &[
+        ("agent_list", "kx agent list"),
+        ("agent_create", "kx agent create"),
+        ("agent_update", "agent.edit"),
+        ("agent_delete", "kx agent delete"),
+        ("agent_start", "kx agent start"),
+        ("agent_stop", "kx agent stop"),
+        ("agent_send", "kx agent send"),
+        ("agent_runs", "kx agent log"),
+        ("agent_events", "kx agent log"),
+        ("sandbox_list", "sandbox.list"),
+        ("sandbox_create", "sandbox.create"),
+        ("sandbox_start", "sandbox.start"),
+        ("sandbox_stop", "sandbox.stop"),
+        ("sandbox_delete", "sandbox.delete"),
+        ("policy_list", "rule.list"),
+        ("policy_create", "rule.add"),
+        ("policy_update", "rule.edit"),
+        ("policy_delete", "rule.delete"),
+        ("budget_overview", "budget.show"),
+        ("budget_set", "budget.limit"),
+        ("budget_rule_create", "budget.cap"),
+        ("budget_rule_delete", "budget.uncap"),
+        ("secret_list", "secret.list"),
+        ("secret_grants", "secret.list"),
+        ("secret_set", "secret.request"),
+        ("secret_grant_revoke", "secret.revoke"),
+        ("provider_list", "provider.list"),
+        ("provider_models", "provider.models"),
+        ("skill_list", "skill.list"),
+        ("skill_assign", "skill.assign"),
+        ("mcp_list", "mcp.list"),
+        ("mcp_assign", "mcp.assign"),
+        ("prompt_list", "prompt.list"),
+        ("prompt_save", "prompt.create"),
+        ("prompt_assign", "prompt.assign"),
+        ("task_list", "board.list"),
+        ("task_create", "board.create"),
+        ("task_move", "board.move"),
+        ("task_review", "board.review"),
+        ("plan_list", "kx plan"),
+        ("task_activity", "kx task-log"),
+        ("task_retry", "kx retry"),
+        ("task_cancel", "kx cancel"),
+        ("plan_steer", "kx steer"),
+        ("plan_stop", "kx plan-stop"),
+        ("memory_list", "kx memories"),
+        ("memory_add", "kx remember"),
+        ("memory_edit", "kx update-memory"),
+        ("memory_delete", "kx forget"),
+        ("usage_summary", "insight.spend"),
+        ("audit_list", "insight.audit"),
+    ];
+
+    /// App command → why it stays the user's.
+    const USERS_OWN: &[(&str, &str)] = &[
+        ("core_info", "app internals"),
+        ("app_restart", "the user's app"),
+        ("setup_engine", "first-run setup on the user's machine"),
+        ("setup_key_check", "first-run setup on the user's machine"),
+        ("settings_get", "the app's own preferences"),
+        ("settings_set", "the app's own preferences"),
+        ("gh_info", "the user's GitHub accounts"),
+        ("gh_accounts", "the user's GitHub accounts"),
+        ("gh_connect_token", "the user's GitHub credentials"),
+        ("gh_device_start", "the user's GitHub sign-in"),
+        ("gh_device_poll", "the user's GitHub sign-in"),
+        ("gh_account_rename", "the user's GitHub accounts"),
+        ("gh_account_namespaces", "the user's GitHub accounts"),
+        ("gh_account_remove", "the user's GitHub accounts"),
+        ("gh_account_check", "the user's GitHub accounts"),
+        ("gh_repos", "the user's GitHub accounts; agents use gh-api in their own repository"),
+        ("agent_pull_requests", "shown to the user; agents use gh-api in their own repository"),
+        ("data_info", "backups and restore are the user's"),
+        ("data_backup", "backups and restore are the user's"),
+        ("data_restore", "backups and restore are the user's"),
+        ("data_restore_cancel", "backups and restore are the user's"),
+        ("data_set_retention", "backups and restore are the user's"),
+        ("data_prune", "deleting history is the user's"),
+        ("ns_list", "kalypso works inside one namespace"),
+        ("ns_create", "kalypso works inside one namespace"),
+        ("ns_delete", "kalypso works inside one namespace"),
+        ("secret_reveal", "kalypso never sees a secret value"),
+        ("secret_delete", "removing secrets is the user's"),
+        ("gateway_info", "gateway keys are credentials"),
+        ("gateway_key_list", "gateway keys are credentials"),
+        ("gateway_key_create", "gateway keys are credentials"),
+        ("gateway_key_revoke", "gateway keys are credentials"),
+        ("pricing_models", "the price table behind Spend"),
+        ("policy_events", "the rule log, on the Rules page"),
+        ("policy_pending", "kalypso can't see or answer approvals"),
+        ("policy_decide", "kalypso can't answer its own approvals"),
+        ("sandbox_providers", "container engines on the user's machine"),
+        ("sandbox_pause", "pausing is the user's brake"),
+        ("agent_pause", "pausing is the user's brake"),
+        ("agent_resume", "pausing is the user's brake"),
+        ("agent_attach", "files the user attaches"),
+        ("agent_new_conversation", "the user's control over an agent's history"),
+        ("agent_session", "the user's control over an agent's history"),
+        ("agent_continue_from", "the user's control over an agent's history"),
+        ("master_get", "kalypso itself"),
+        ("master_ensure", "kalypso itself"),
+        ("master_new_chat", "the user's chats"),
+        ("chat_list", "the user's chats"),
+        ("chat_create", "the user's chats"),
+        ("chat_rename", "the user's chats"),
+        ("chat_archive", "the user's chats"),
+        ("chat_delete", "the user's chats"),
+        ("chat_search", "the user's chats"),
+        ("chat_import", "the user's chats"),
+        ("chat_settings_get", "the user's settings for kalypso"),
+        ("chat_settings_set", "the user's settings for kalypso"),
+        ("kx_changes", "Undo is the user's"),
+        ("kx_undo", "Undo is the user's"),
+        ("provider_save", "provider keys come from the user"),
+        ("provider_remove", "provider keys come from the user"),
+        ("skill_save", "adding code agents run is the user's"),
+        ("skill_delete", "removing skills is the user's"),
+        ("mcp_save", "adding servers agents run is the user's"),
+        ("mcp_delete", "removing servers is the user's"),
+        ("prompt_delete", "removing Playbook entries is the user's"),
+        ("task_update", "editing tasks people made is the user's"),
+        ("task_delete", "removing tasks is the user's"),
+        ("term_open", "the user's terminal"),
+        ("term_write", "the user's terminal"),
+        ("term_resize", "the user's terminal"),
+        ("term_close", "the user's terminal"),
+        ("port_forward_open", "ports on the user's machine"),
+        ("port_forward_list", "ports on the user's machine"),
+        ("port_forward_close", "ports on the user's machine"),
+    ];
+
+    #[test]
+    fn every_app_command_is_reachable_by_kalypso_or_listed_as_the_users() {
+        let lib = include_str!("../lib.rs");
+        let handlers = lib.split("generate_handler![").nth(1).and_then(|s| s.split(']').next()).expect("the command list in lib.rs");
+        let app: Vec<&str> =
+            handlers.split("ipc::").skip(1).map(|s| s.split(|c: char| !(c.is_ascii_alphanumeric() || c == '_')).next().unwrap()).collect();
+        assert!(app.len() > 100, "found the command list");
+        let dispatch = include_str!("kx.rs");
+        let cli = include_str!("../../../runner/agent-sdk/kx-agent.mjs");
+        let mut missing = vec![];
+        for cmd in &app {
+            let reach = REACHABLE.iter().find(|(c, _)| c == cmd);
+            let own = USERS_OWN.iter().find(|(c, _)| c == cmd);
+            match (reach, own) {
+                (Some(_), Some(_)) => panic!("{cmd} is in both lists"),
+                (None, None) => missing.push(*cmd),
+                (Some((_, how)), None) if how.starts_with("kx ") => {
+                    let verb = how.split_whitespace().last().unwrap();
+                    assert!(cli.contains(&format!("case \"{verb}\"")), "{cmd}: kx has no command {verb}");
+                }
+                (Some((_, action)), None) => assert!(dispatch.contains(&format!("\"{action}\" =>")), "{cmd}: kx has no action {action}"),
+                _ => {}
+            }
+        }
+        assert!(missing.is_empty(), "decide whether kalypso can reach these (REACHABLE) or not (USERS_OWN, with why): {missing:?}");
+        for (c, _) in REACHABLE.iter().chain(USERS_OWN) {
+            assert!(app.contains(c), "{c} is listed but is no longer an app command");
+        }
+    }
 }

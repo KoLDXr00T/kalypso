@@ -995,3 +995,20 @@ pub async fn agent_continue_from(s: State<'_, AppState>, ns: String, id: String,
     ensure_ns(&s, &ns)?;
     agent::continue_from(&s.db, &s.rt, &s.agents, &ns, &id, &from).await
 }
+
+// ---------- kalypso's changes (#146) ----------
+
+/// What kalypso changed with `kx` since `since` (UTC; "" for all), oldest first.
+#[tauri::command]
+pub fn kx_changes(s: State<'_, AppState>, ns: String, since: String) -> Result<Vec<crate::kx_changes::KxChange>> {
+    ensure_ns(&s, &ns)?;
+    crate::kx_changes::list(&s.db, &ns, &since)
+}
+
+/// Undo one of kalypso's changes, as the user.
+#[tauri::command]
+pub async fn kx_undo(s: State<'_, AppState>, ns: String, id: String) -> Result<crate::kx_changes::KxChange> {
+    ensure_ns(&s, &ns)?;
+    let cx = crate::kx_changes::Ctx { db: &s.db, vault: &s.vault, rt: &s.rt, sup: &s.agents, board: &s.board };
+    crate::kx_changes::undo(&cx, &ns, &id).await
+}

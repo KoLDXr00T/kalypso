@@ -988,6 +988,28 @@ async fn kx_asks_before_widening_and_never_sees_secret_values() {
     assert_eq!(run("budget.show", serde_json::json!({})).await.unwrap().status(), 403);
     set("full");
 
+    // Each change is recorded for Ask's cards, with Undo where it can be taken back.
+    let changes = crate::kx_changes::list(&db, "work", "").unwrap();
+    let actions: Vec<&str> = changes.iter().map(|c| c.action.as_str()).collect();
+    assert_eq!(actions, ["rule.add", "budget.limit", "rule.delete", "secret.request"], "denied and refused changes aren't recorded");
+    assert_eq!(changes[1].summary, "Monthly limit none to $5.00");
+    assert!(changes.iter().take(3).all(|c| c.undoable));
+    assert!(!changes[3].undoable && changes[3].why_not.contains("Vault"));
+    let sup = crate::agent::supervisor::Supervisor::new(db.clone(), vault.clone(), crate::sandbox::Runtime::with(vec![]));
+    let board = crate::task::Board::new(db.clone(), sup.clone());
+    let rt = crate::sandbox::Runtime::with(vec![]);
+    let ucx = crate::kx_changes::Ctx { db: &db, vault: &vault, rt: &rt, sup: &sup, board: &board };
+    // Undo the deleted rule: it's back. Undo the first limit: there's none again.
+    let back = crate::kx_changes::undo(&ucx, "work", &changes[2].id).await.unwrap();
+    assert!(!back.undone_at.is_empty());
+    assert!(crate::policy::list(&db, "work").unwrap().iter().any(|p| p.name == "No prod"));
+    crate::kx_changes::undo(&ucx, "work", &changes[1].id).await.unwrap();
+    assert_eq!(crate::budget::get(&db, "work").unwrap().monthly_limit, 0);
+    // Not twice, not what can't be undone, not from another namespace.
+    assert!(crate::kx_changes::undo(&ucx, "work", &changes[2].id).await.is_err());
+    assert!(crate::kx_changes::undo(&ucx, "work", &changes[3].id).await.is_err());
+    assert!(crate::kx_changes::undo(&ucx, "lab", &changes[0].id).await.is_err());
+
     // Every change is audited under kalypso's name.
     let audit = db.audit_list(Some("work"), Some("kx."), 50).unwrap();
     for action in ["kx.rule.add", "kx.budget.limit", "kx.rule.delete", "kx.secret.request", "kx.denied"] {

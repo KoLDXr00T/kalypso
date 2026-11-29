@@ -11,6 +11,7 @@ pub mod forward;
 pub mod gateway;
 pub mod github;
 pub mod ipc;
+pub mod kx_changes;
 pub mod mcp;
 pub mod ns;
 pub mod ops;
@@ -139,6 +140,8 @@ pub fn register<R: tauri::Runtime>(builder: tauri::Builder<R>) -> tauri::Builder
         ipc::chat_delete,
         ipc::chat_search,
         ipc::chat_import,
+        ipc::kx_changes,
+        ipc::kx_undo,
         ipc::provider_list,
         ipc::provider_save,
         ipc::provider_remove,

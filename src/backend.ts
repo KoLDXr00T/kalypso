@@ -22,6 +22,7 @@ import type { AgentUpdate } from "./bindings/AgentUpdate";
 import type { AgentDelta } from "./bindings/AgentDelta";
 import type { Chat as ChatRecord } from "./bindings/Chat";
 import type { ChatImport } from "./bindings/ChatImport";
+import type { KxChange } from "./bindings/KxChange";
 import type { NewAgent } from "./bindings/NewAgent";
 import type { Budget as BudgetRecord } from "./bindings/Budget";
 import type { BudgetAlert } from "./bindings/BudgetAlert";
@@ -145,6 +146,8 @@ export const api = {
   chatDelete: (ns: string, id: string) => invoke<void>("chat_delete", { ns, id }),
   chatSearch: (ns: string, query: string) => invoke<string[]>("chat_search", { ns, query }),
   chatImport: (ns: string, chats: ChatImport[]) => invoke<number>("chat_import", { ns, chats }),
+  kxChanges: (ns: string, since: string) => invoke<KxChange[]>("kx_changes", { ns, since }),
+  kxUndo: (ns: string, id: string) => invoke<KxChange>("kx_undo", { ns, id }),
   mcpList: (ns: string) => invoke<McpServer[]>("mcp_list", { ns }),
   mcpSave: (ns: string, server: McpInput) => invoke<McpServer>("mcp_save", { ns, server }),
   mcpDelete: (ns: string, id: string) => invoke<void>("mcp_delete", { ns, id }),
