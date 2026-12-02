@@ -267,7 +267,7 @@ fn check_model(runtime: &str, model: &str) -> Result<()> {
 }
 
 /// Runtimes that run a model through KALYPSO's runner, as opposed to a command.
-pub const RUNNER_RUNTIMES: &[&str] = &["claude-sdk", "openai-compat"];
+pub const RUNNER_RUNTIMES: &[&str] = &["claude-sdk", "claude-code", "openai-compat"];
 
 /// The runtime a model runs on: Claude models (bare ids) on the Claude runtime, any other
 /// provider's `provider/model` on the OpenAI-compatible one.
