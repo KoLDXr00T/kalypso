@@ -1,5 +1,10 @@
-// Domain model shared by every view. Mirrors the Rust core's records
-// (see docs/ARCHITECTURE.md §5) so the mock store can be swapped for IPC.
+// The UI's view models (#4). Records from the core are never typed here: they arrive as the
+// generated bindings in src/bindings/ (ts-rs, from the Rust structs) and are turned into these
+// shapes by typed converters in backend.ts (toAgent, toPolicy, …), so a change on the Rust side
+// fails the TypeScript build at that converter instead of drifting. The same shapes carry the
+// sample data the browser preview runs on. Some names match a binding (Task, Policy, …) but not
+// its shape; import the binding under another name (`Task as TaskRecord`) where both are needed.
+
 
 export type ThemeId = "black" | "white" | "blossom" | "custom";
 
