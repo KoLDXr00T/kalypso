@@ -16,6 +16,7 @@ pub mod mcp;
 pub mod metrics;
 pub mod memory;
 pub mod ns;
+pub mod ns_guard;
 pub mod ops;
 pub mod policy;
 pub mod prompts;
