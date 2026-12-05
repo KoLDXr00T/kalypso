@@ -4,11 +4,12 @@ import { openSetup } from "./Setup";
 import { useCallback, useEffect, useState } from "react";
 import { api, errorMessage, isLive } from "../backend";
 import type { AuditEntry } from "../bindings/AuditEntry";
-import { Check, Cpu, Palette, RefreshCw, ScrollText, SlidersHorizontal, User } from "lucide-react";
+import { Check, Cpu, Database, Palette, RefreshCw, ScrollText, SlidersHorizontal, User } from "lucide-react";
 import { ProvidersSection } from "../components/Providers";
+import { DataSettings } from "../components/DataSettings";
 import "../styles/pages.css";
 import { DEFAULT_APPEARANCE, useStore, useToast, type Action } from "../store";
-import { themePatch, themes } from "../themes";
+import { PRESETS, currentPreset, presetPatch, themePatch, themes } from "../themes";
 import { ACCENTS, FONTS, bestText, fixAccent, fontFamily, themeChecks } from "../appearance";
 import { Field, PageHead, Toggle, modKey, useErrors } from "../components/ui";
 import { NAV } from "../components/Sidebar";
@@ -22,6 +23,7 @@ const SECTIONS = [
   { id: "models", label: "Models", icon: Cpu },
   { id: "appearance", label: "Appearance", icon: Palette },
   { id: "audit", label: "Audit log", icon: ScrollText },
+  { id: "data", label: "Data", icon: Database },
   { id: "preferences", label: "Preferences", icon: SlidersHorizontal },
 ] as const;
 export type SectionId = (typeof SECTIONS)[number]["id"];
@@ -74,6 +76,7 @@ export function SettingsView() {
           {section === "models" && <ProvidersSection />}
           {section === "appearance" && <AppearanceSection />}
           {section === "audit" && <AuditLog />}
+          {section === "data" && <DataSettings />}
           {section === "preferences" && <Preferences />}
         </section>
       </div>
@@ -215,6 +218,23 @@ function AppearanceSection() {
             </button>
           ))}
         </div>
+      </div>
+
+      <div className="field">
+        Presets
+        <div className="preset-grid">
+          {PRESETS.map((p) => {
+            const on = currentPreset(a)?.id === p.id;
+            return (
+              <button key={p.id} className={`preset ${on ? "on" : ""}`} title={p.hint} aria-pressed={on} onClick={() => { set(presetPatch(p)); toast(`${p.label} theme`, "info"); }} style={{ background: p.bg, color: p.text }}>
+                <span className="preset-dot" style={{ background: p.accent }} />
+                <span className="preset-name">{p.label}</span>
+                {on && <Check size={13} style={{ marginLeft: "auto", color: p.accent }} />}
+              </button>
+            );
+          })}
+        </div>
+        <span className="faint small">A full set of colours and a font. Pick one, then change anything you like.</span>
       </div>
 
       {a.theme === "custom" && (

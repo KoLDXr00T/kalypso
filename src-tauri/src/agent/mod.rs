@@ -8,6 +8,7 @@
 
 pub mod master;
 pub mod runtime;
+pub mod session;
 pub mod supervisor;
 
 use rusqlite::OptionalExtension;
@@ -28,9 +29,11 @@ pub struct AgentRecord {
     pub runtime: String,
     pub model: String,
     pub sandbox_id: Option<String>,
-    /// For the command runtime: the shell command to run in the sandbox.
+    /// For the command runtime: the shell command to run in the sandbox. For the model runtimes:
+    /// its first task, delivered once per conversation.
     pub command: String,
-    /// Messages the agent may be sent per run; 0 means no limit.
+    /// The command runtime: messages it may be sent per run. The model runtimes: model turns per
+    /// task. 0 means no limit (the OpenAI-compatible runner still stops at 200).
     pub max_turns: u32,
     /// "never", "on-failure" or "always".
     pub restart: String,
@@ -53,6 +56,12 @@ pub struct AgentRecord {
     pub effort: String,
     /// Agent-scoped secrets granted to it (secret ids), delivered to its sandbox.
     pub secrets: Vec<String>,
+    /// "user" (made in the app) or "kalypso" (made by the master agent), like `Task::created_by`.
+    pub created_by: String,
+    /// Its first task (`command`, on the model runtimes) has been delivered in this conversation.
+    #[serde(skip)]
+    #[ts(skip)]
+    pub(crate) task_sent: bool,
 }
 
 #[derive(Debug, Clone, Deserialize, TS)]
@@ -160,7 +169,7 @@ pub struct AgentEvent {
 const RUNTIMES: &[&str] = &["command", "claude-sdk", "claude-code", "openai-compat"];
 const RESTARTS: &[&str] = &["never", "on-failure", "always"];
 const COLS: &str =
-    "id, ns, name, role, runtime, model, sandbox_id, command, max_turns, restart, max_restarts, status, status_reason, created_at, repo, repo_account, branch, master, effort,\n     (SELECT group_concat(secret_id) FROM agent_secrets WHERE agent_id = agents.id)";
+    "id, ns, name, role, runtime, model, sandbox_id, command, max_turns, restart, max_restarts, status, status_reason, created_at, repo, repo_account, branch, master, effort,\n     (SELECT group_concat(secret_id) FROM agent_secrets WHERE agent_id = agents.id), created_by, task_sent";
 
 fn row(r: &rusqlite::Row) -> rusqlite::Result<AgentRecord> {
     Ok(AgentRecord {
@@ -184,6 +193,8 @@ fn row(r: &rusqlite::Row) -> rusqlite::Result<AgentRecord> {
         master: r.get(17)?,
         effort: r.get(18)?,
         secrets: r.get::<_, Option<String>>(19)?.map(|s| s.split(',').map(str::to_string).collect()).unwrap_or_default(),
+        created_by: r.get(20)?,
+        task_sent: r.get(21)?,
     })
 }
 
@@ -256,7 +267,7 @@ fn check_model(runtime: &str, model: &str) -> Result<()> {
 }
 
 /// Runtimes that run a model through KALYPSO's runner, as opposed to a command.
-pub const RUNNER_RUNTIMES: &[&str] = &["claude-sdk", "openai-compat"];
+pub const RUNNER_RUNTIMES: &[&str] = &["claude-sdk", "claude-code", "openai-compat"];
 
 /// The runtime a model runs on: Claude models (bare ids) on the Claude runtime, any other
 /// provider's `provider/model` on the OpenAI-compatible one.
@@ -324,6 +335,11 @@ fn check_sandbox(db: &Db, ns: &str, sandbox_id: Option<&str>) -> Result<()> {
 }
 
 pub fn create(db: &Db, ns: &str, new: NewAgent) -> Result<AgentRecord> {
+    create_by(db, ns, new, "user")
+}
+
+/// [`create`], recording who asked: "user" or "kalypso" (the master agent).
+pub fn create_by(db: &Db, ns: &str, new: NewAgent, by: &str) -> Result<AgentRecord> {
     let name = new.name.trim().to_string();
     validate_name(&name)?;
     let restart = new.restart.unwrap_or_else(|| "on-failure".into());
@@ -341,8 +357,8 @@ pub fn create(db: &Db, ns: &str, new: NewAgent) -> Result<AgentRecord> {
     let id = crate::vault::new_id("ag");
     let inserted = db.with(|c| {
         Ok(c.execute(
-            "INSERT INTO agents (id, ns, name, role, runtime, model, sandbox_id, command, max_turns, restart, max_restarts, repo, repo_account, effort)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14)",
+            "INSERT INTO agents (id, ns, name, role, runtime, model, sandbox_id, command, max_turns, restart, max_restarts, repo, repo_account, effort, created_by)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15)",
             rusqlite::params![
                 id,
                 ns,
@@ -357,7 +373,8 @@ pub fn create(db: &Db, ns: &str, new: NewAgent) -> Result<AgentRecord> {
                 max_restarts,
                 repo,
                 repo_account,
-                effort
+                effort,
+                by
             ],
         )?)
     });
@@ -369,7 +386,7 @@ pub fn create(db: &Db, ns: &str, new: NewAgent) -> Result<AgentRecord> {
             r?;
         }
     }
-    db.audit(Some(ns), "user", "agent.create", &name)?;
+    db.audit(Some(ns), by, "agent.create", &name)?;
     get(db, ns, &id)
 }
 
@@ -404,7 +421,12 @@ pub fn update(db: &Db, ns: &str, id: &str, p: AgentPatch) -> Result<AgentRecord>
         a.sandbox_id = Some(v).filter(|s| !s.is_empty());
     }
     if let Some(v) = p.command {
-        a.command = v.trim().to_string();
+        let v = v.trim().to_string();
+        // A different first task is delivered again, once.
+        if v != a.command {
+            a.task_sent = false;
+        }
+        a.command = v;
     }
     if let Some(v) = p.max_turns {
         a.max_turns = v;
@@ -452,7 +474,7 @@ pub fn update(db: &Db, ns: &str, id: &str, p: AgentPatch) -> Result<AgentRecord>
     db.with(|c| {
         c.execute(
             "UPDATE agents SET role = ?2, model = ?3, sandbox_id = ?4, command = ?5, max_turns = ?6, restart = ?7, max_restarts = ?8,
-             repo = ?9, repo_account = ?10, branch = ?11, effort = ?12, runtime = ?13, name = ?14 WHERE id = ?1",
+             repo = ?9, repo_account = ?10, branch = ?11, effort = ?12, runtime = ?13, name = ?14, task_sent = ?15 WHERE id = ?1",
             rusqlite::params![
                 id,
                 a.role,
@@ -467,7 +489,8 @@ pub fn update(db: &Db, ns: &str, id: &str, p: AgentPatch) -> Result<AgentRecord>
                 a.branch,
                 a.effort,
                 a.runtime,
-                a.name
+                a.name,
+                a.task_sent
             ],
         )?;
         Ok(())
@@ -487,7 +510,8 @@ pub fn update(db: &Db, ns: &str, id: &str, p: AgentPatch) -> Result<AgentRecord>
 }
 
 /// Start the agent's conversation afresh: it stops, and the session its runner resumes from is
-/// removed, so the next message starts with a clean history. Earlier runs stay readable.
+/// closed (and its local cache removed), so the next message starts with a clean history.
+/// Earlier runs stay readable, and the old session stays stored.
 pub async fn new_conversation(
     db: &Db,
     rt: &crate::sandbox::Runtime,
@@ -497,6 +521,37 @@ pub async fn new_conversation(
 ) -> Result<AgentRecord> {
     let a = get(db, ns, id)?;
     sup.stop(ns, id, "new conversation").await?;
+    session::start_new(db, ns, id)?;
+    clear_session_cache(db, rt, &a).await?;
+    // A new conversation gets its first task again.
+    set_task_sent(db, id, false)?;
+    db.audit(Some(ns), "user", "agent.new_conversation", &a.name)?;
+    get(db, ns, id)
+}
+
+/// Hand-off (#128): stop the agent and start it on a new session that carries on from another
+/// agent's conversation (its latest summary and what follows), whatever model either uses.
+pub async fn continue_from(
+    db: &Db,
+    rt: &crate::sandbox::Runtime,
+    sup: &supervisor::Supervisor,
+    ns: &str,
+    id: &str,
+    from: &str,
+) -> Result<AgentRecord> {
+    let a = get(db, ns, id)?;
+    get(db, ns, from)?;
+    sup.stop(ns, id, "continuing from another agent").await?;
+    session::continue_from(db, ns, id, from)?;
+    clear_session_cache(db, rt, &a).await?;
+    // A new conversation gets its first task again.
+    set_task_sent(db, id, false)?;
+    get(db, ns, id)
+}
+
+/// Remove the runner's local copies of the conversation, so it loads the stored session.
+async fn clear_session_cache(db: &Db, rt: &crate::sandbox::Runtime, a: &AgentRecord) -> Result<()> {
+    let (ns, id) = (a.ns.as_str(), a.id.as_str());
     if let Some(sb) = &a.sandbox_id {
         if crate::sandbox::get(db, ns, sb)?.status == "running" {
             let dir = format!("/work/.kalypso/agents/{id}");
@@ -506,8 +561,7 @@ pub async fn new_conversation(
             crate::sandbox::exec(rt, ns, sb, &cmd, false).await?;
         }
     }
-    db.audit(Some(ns), "user", "agent.new_conversation", &a.name)?;
-    get(db, ns, id)
+    Ok(())
 }
 
 /// Remove an agent and its runs. The caller stops it first.
@@ -515,6 +569,14 @@ pub fn delete(db: &Db, ns: &str, id: &str) -> Result<()> {
     let a = get(db, ns, id)?;
     db.with(|c| Ok(c.execute("DELETE FROM agents WHERE id = ?1", [id])?))?;
     db.audit(Some(ns), "user", "agent.delete", &a.name)
+}
+
+/// Record whether the agent's first task has been delivered in its current conversation.
+pub(crate) fn set_task_sent(db: &Db, id: &str, sent: bool) -> Result<()> {
+    db.with(|c| {
+        c.execute("UPDATE agents SET task_sent = ?2 WHERE id = ?1", (id, sent))?;
+        Ok(())
+    })
 }
 
 /// Remember the branch an agent works on in its repository.
@@ -613,25 +675,110 @@ pub fn events(db: &Db, ns: &str, run_id: &str, after: i64, limit: u32) -> Result
     })
 }
 
-/// The newest run's transcript, oldest line first (up to 2,000 lines).
-pub fn latest_events(db: &Db, a: &AgentRecord) -> Vec<AgentEvent> {
-    let Ok(runs) = runs(db, &a.ns, &a.id, 1) else { return vec![] };
-    let Some(run) = runs.first() else { return vec![] };
-    events(db, &a.ns, &run.id, 0, 2000).unwrap_or_default()
+/// The newest `limit` lines of a run's transcript, oldest first.
+pub fn tail_events(db: &Db, run_id: &str, limit: u32) -> Result<Vec<AgentEvent>> {
+    db.with(|c| {
+        let mut st = c.prepare("SELECT id, run_id, ts, kind, text FROM agent_events WHERE run_id = ?1 ORDER BY id DESC LIMIT ?2")?;
+        let rows = st.query_map((run_id, limit.min(5000)), |r| {
+            Ok(AgentEvent { id: r.get(0)?, run_id: r.get(1)?, ts: r.get(2)?, kind: r.get(3)?, text: r.get(4)? })
+        })?;
+        let mut rows = rows.collect::<std::result::Result<Vec<_>, _>>()?;
+        rows.reverse();
+        Ok(rows)
+    })
 }
 
-/// Whether the agent is in the middle of something: its last message hasn't been answered with a result yet.
+/// The agent's newest run, if it has one.
+pub fn latest_run(db: &Db, a: &AgentRecord) -> Option<AgentRun> {
+    runs(db, &a.ns, &a.id, 1).ok()?.into_iter().next()
+}
+
+/// The newest run's transcript: its last 2,000 lines, oldest first.
+pub fn latest_events(db: &Db, a: &AgentRecord) -> Vec<AgentEvent> {
+    let Some(run) = latest_run(db, a) else { return vec![] };
+    tail_events(db, &run.id, 2000).unwrap_or_default()
+}
+
+/// Messages and answers in a run, counted up to (not including) transcript line `before`:
+/// (messages sent, turns ended with a result or an error, any line at all).
+fn turn_counts(db: &Db, run_id: &str, before: i64) -> Result<(i64, i64, bool)> {
+    db.with(|c| {
+        Ok(c.query_row(
+            "SELECT COALESCE(SUM(kind = 'input'), 0), COALESCE(SUM(kind IN ('result', 'error')), 0), COUNT(*) > 0
+               FROM agent_events WHERE run_id = ?1 AND id < ?2",
+            (run_id, before),
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+        )?)
+    })
+}
+
+/// Whether the agent is in the middle of something: a message it was sent hasn't been answered
+/// with a result (or an error) yet. The runners work through their messages in order and end
+/// each one with exactly one of those, so counting both tells, however long the transcript is.
 pub fn busy(db: &Db, a: &AgentRecord) -> bool {
-    let events = latest_events(db, a);
-    let last_input = events.iter().rposition(|e| e.kind == "input");
-    let last_end = events.iter().rposition(|e| e.kind == "result" || e.kind == "error");
-    match (last_input, last_end) {
-        (Some(i), Some(e)) => i > e,
-        (Some(_), None) => true,
-        // No message yet: busy only if it was started with a task and hasn't reported.
-        (None, None) => !a.command.is_empty() && !events.is_empty(),
-        (None, Some(_)) => false,
+    let Some(run) = latest_run(db, a) else { return false };
+    let Ok((inputs, ends, any)) = turn_counts(db, &run.id, i64::MAX) else { return false };
+    if inputs == 0 && ends == 0 {
+        // No message yet. A command agent is at work as soon as it runs; a model agent is about
+        // to get its first task if it has one that wasn't delivered.
+        return any && !a.command.is_empty() && (a.runtime == "command" || !a.task_sent);
     }
+    inputs > ends
+}
+
+/// The message on transcript line `input` of `run_id` is answered by the (n+1)-th result or
+/// error after it, where n is how many earlier messages were still unanswered when it arrived.
+pub fn answers_ahead(db: &Db, run_id: &str, input: i64) -> usize {
+    turn_counts(db, run_id, input).map(|(i, e, _)| (i - e).max(0) as usize).unwrap_or(0)
+}
+
+/// What the agent said in answer to the message on line `input`, once it has answered
+/// (`ended` set), or so far. Skips the answers to `ahead` messages queued before it.
+pub fn answer_to(db: &Db, ns: &str, run_id: &str, input: i64, ahead: usize) -> Result<Answer> {
+    let mut answer = Answer::default();
+    let mut ends = 0usize;
+    let mut after = input;
+    loop {
+        let events = events(db, ns, run_id, after, 2000)?;
+        let Some(last) = events.last() else { return Ok(answer) };
+        after = last.id;
+        for e in &events {
+            match e.kind.as_str() {
+                "text" if ends == ahead => answer.texts.push(e.text.clone()),
+                "result" | "error" => {
+                    if ends == ahead {
+                        answer.ended = Some((e.kind.clone(), e.text.clone()));
+                        return Ok(answer);
+                    }
+                    ends += 1;
+                }
+                _ => {}
+            }
+        }
+    }
+}
+
+/// An agent's answer to one message.
+#[derive(Debug, Default, Clone, PartialEq)]
+pub struct Answer {
+    pub texts: Vec<String>,
+    /// How the turn ended: ("result" | "error", its text). None while it is still working.
+    pub ended: Option<(String, String)>,
+}
+
+/// The newest message in a run (its transcript line), if it was sent any.
+pub fn last_input(db: &Db, run_id: &str) -> Option<i64> {
+    db.with(|c| Ok(c.query_row("SELECT MAX(id) FROM agent_events WHERE run_id = ?1 AND kind = 'input'", [run_id], |r| r.get(0))?))
+        .ok()
+        .flatten()
+}
+
+/// The newest message in the agent's newest run, if it is still waiting for its answer: (run, line).
+pub fn pending_input(db: &Db, a: &AgentRecord) -> Option<(String, i64)> {
+    let run = latest_run(db, a)?;
+    let last = last_input(db, &run.id)?;
+    let ahead = answers_ahead(db, &run.id, last);
+    answer_to(db, &a.ns, &run.id, last, ahead).ok()?.ended.is_none().then_some((run.id, last))
 }
 
 #[cfg(test)]
@@ -788,5 +935,46 @@ mod tests {
         let a = update(&db, "work", &a.id, AgentPatch { secrets: Some(vec![]), ..Default::default() }).unwrap();
         assert!(a.secrets.is_empty());
         assert_eq!(keys("sb-1"), ["SHARED"]);
+    }
+
+    // ---------- #160: reading the newest events, and matching a reply to its message ----------
+
+    #[test]
+    fn busy_reads_the_newest_events() {
+        let db = db();
+        let a = create(&db, "work", new("scout")).unwrap();
+        let run = begin_run(&db, "work", &a.id, 1).unwrap();
+        // A long run: 2,500 answered messages, then one still waiting.
+        for i in 0..1250 {
+            add_event(&db, &run, "input", &format!("task {i}")).unwrap();
+            add_event(&db, &run, "result", "done").unwrap();
+        }
+        let a = get(&db, "work", &a.id).unwrap();
+        assert!(!busy(&db, &a));
+        add_event(&db, &run, "input", "the last task").unwrap();
+        add_event(&db, &run, "text", "working on the last task").unwrap();
+        assert!(busy(&db, &a), "an unanswered message past 2,000 lines still counts");
+        let tail = latest_events(&db, &a);
+        assert_eq!(tail.last().map(|e| e.text.as_str()), Some("working on the last task"));
+    }
+
+    #[test]
+    fn the_answer_is_the_one_to_this_message() {
+        let db = db();
+        let a = create(&db, "work", new("scout")).unwrap();
+        let run = begin_run(&db, "work", &a.id, 1).unwrap();
+        // A was sent without waiting; B is sent while A is still being worked on.
+        add_event(&db, &run, "input", "A").unwrap();
+        let b = add_event(&db, &run, "input", "B").unwrap();
+        let ahead = answers_ahead(&db, &run, b);
+        assert_eq!(ahead, 1, "A is still unanswered when B arrives");
+        add_event(&db, &run, "text", "about A").unwrap();
+        add_event(&db, &run, "result", "A done").unwrap();
+        assert_eq!(answer_to(&db, "work", &run, b, ahead).unwrap().ended, None, "A's result isn't B's answer");
+        add_event(&db, &run, "text", "about B").unwrap();
+        add_event(&db, &run, "result", "B done").unwrap();
+        let answer = answer_to(&db, "work", &run, b, ahead).unwrap();
+        assert_eq!(answer.texts, vec!["about B".to_string()]);
+        assert_eq!(answer.ended, Some(("result".into(), "B done".into())));
     }
 }

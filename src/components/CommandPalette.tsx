@@ -1,11 +1,12 @@
 import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
-import { Bot, Boxes, Cable, Code2, CornerDownLeft, KanbanSquare, Keyboard, KeyRound, Layers, PanelLeft, Palette, Rows3, ShieldCheck, Sparkles } from "lucide-react";
+import { Bot, Boxes, MessageSquarePlus, Cable, Code2, CornerDownLeft, KanbanSquare, Keyboard, KeyRound, Layers, PanelLeft, Palette, Rows3, ShieldCheck, Sparkles } from "lucide-react";
 import type { ViewId } from "../types";
 import { useStore } from "../store";
 import { themePatch, themes } from "../themes";
 import { NAV } from "./Sidebar";
 import { Settings as SettingsIcon } from "lucide-react";
 import { TOOLS } from "../views/Terminal";
+import { askNewChat } from "../views/Chat";
 
 interface Command {
   id: string;
@@ -52,6 +53,10 @@ export function CommandPalette() {
       id: `new-${view}`, group: "Create", label, icon,
       run: () => { dispatch({ type: "view", view, compose: true }); close(); },
     }));
+    make.unshift({
+      id: "new-chat", group: "Create", label: "New chat", icon: <MessageSquarePlus size={16} />,
+      run: () => { dispatch({ type: "view", view: "chat" }); askNewChat(); close(); },
+    });
     const p = state.prefs;
     const layout = [
       ...(["left", "right", "top"] as const).filter((v) => v !== p.sidebarPosition).map((v) => ({

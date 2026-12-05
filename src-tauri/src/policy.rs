@@ -763,11 +763,27 @@ pub enum Answer {
 pub struct Approvals {
     pending: Mutex<HashMap<String, (ApprovalRequest, tokio::sync::oneshot::Sender<Answer>)>>,
     events: tokio::sync::broadcast::Sender<ApprovalRequest>,
+    /// Ids of requests that were answered or expired, so every place showing one can drop it.
+    settled: tokio::sync::broadcast::Sender<String>,
 }
 
 impl Default for Approvals {
     fn default() -> Self {
-        Self { pending: Mutex::default(), events: tokio::sync::broadcast::channel(64).0 }
+        Self { pending: Mutex::default(), events: tokio::sync::broadcast::channel(64).0, settled: tokio::sync::broadcast::channel(64).0 }
+    }
+}
+
+struct Settle<'a> {
+    approvals: &'a Approvals,
+    id: String,
+}
+
+impl Drop for Settle<'_> {
+    fn drop(&mut self) {
+        if let Ok(mut pending) = self.approvals.pending.lock() {
+            pending.remove(&self.id);
+        }
+        let _ = self.approvals.settled.send(std::mem::take(&mut self.id));
     }
 }
 
@@ -776,19 +792,25 @@ impl Approvals {
         self.events.subscribe()
     }
 
+    /// Requests that stopped waiting (answered anywhere, or timed out).
+    pub fn subscribe_settled(&self) -> tokio::sync::broadcast::Receiver<String> {
+        self.settled.subscribe()
+    }
+
     /// Wait for the user to answer `req`, or for `timeout`.
     pub async fn ask(&self, req: ApprovalRequest, timeout: Duration) -> Answer {
         let (tx, rx) = tokio::sync::oneshot::channel();
         let id = req.id.clone();
         self.pending.lock().unwrap().insert(id.clone(), (req.clone(), tx));
+        // Settled however the wait ends, including when the asker gives up (its request was
+        // dropped), so no card is left waiting for an answer nobody will use.
+        let _settle = Settle { approvals: self, id };
         let _ = self.events.send(req);
-        let answer = match tokio::time::timeout(timeout, rx).await {
+        match tokio::time::timeout(timeout, rx).await {
             Ok(Ok(a)) => a,
             // Dropped (shutdown) counts as no answer.
             Ok(Err(_)) | Err(_) => Answer::TimedOut,
-        };
-        self.pending.lock().unwrap().remove(&id);
-        answer
+        }
     }
 
     pub fn pending(&self, ns: &str) -> Vec<ApprovalRequest> {
@@ -1014,6 +1036,34 @@ mod tests {
         assert_eq!(list(&db, "lab").unwrap().len(), 1);
         delete_namespace(&db, "work").unwrap();
         assert_eq!(list(&db, "work").unwrap().len(), 1, "only the shared one is left");
+    }
+
+    #[tokio::test]
+    async fn settling_is_announced_however_it_ends() {
+        let approvals = std::sync::Arc::new(Approvals::default());
+        let mut settled = approvals.subscribe_settled();
+        let req = |id: &str| ApprovalRequest {
+            id: id.into(),
+            ns: "work".into(),
+            policy_id: "p".into(),
+            policy: "Ask before pushing".into(),
+            rule: "".into(),
+            reason: "".into(),
+            source: "api".into(),
+            action: "git push".into(),
+        };
+        // Answered (here from the chat): announced.
+        let a = approvals.clone();
+        let waiting = tokio::spawn(async move { a.ask(req("one"), Duration::from_secs(5)).await });
+        while approvals.pending("work").is_empty() {
+            tokio::task::yield_now().await;
+        }
+        approvals.decide("work", "one", false, false).unwrap();
+        assert_eq!(waiting.await.unwrap(), Answer::Denied);
+        assert_eq!(settled.recv().await.unwrap(), "one");
+        // Timed out: announced too.
+        assert_eq!(approvals.ask(req("two"), Duration::from_millis(20)).await, Answer::TimedOut);
+        assert_eq!(settled.recv().await.unwrap(), "two");
     }
 
     #[tokio::test]

@@ -142,6 +142,11 @@ impl GitHub {
         }
     }
 
+    /// A GET whose answer is JSON (Changes, #29).
+    pub(crate) async fn get_json<T: serde::de::DeserializeOwned>(&self, token: &str, path: &str) -> std::result::Result<T, GhError> {
+        self.get(token, path).await?.json().await.map_err(|e| GhError::Other(format!("GitHub sent something unexpected for {path}: {e}")))
+    }
+
     /// Who a token belongs to, its classic scopes (empty for fine-grained tokens) and organisations.
     pub async fn whoami(&self, token: &str) -> std::result::Result<Identity, GhError> {
         #[derive(Deserialize)]

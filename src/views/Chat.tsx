@@ -1,13 +1,19 @@
 import { useEffect, useMemo, useRef, useState } from "react";
-import { ArrowLeft, KeyRound, MessageSquare, Pause, Play, Plus, Settings2, SlidersHorizontal, Square } from "lucide-react";
+import { Archive, ArchiveRestore, ArrowLeft, KeyRound, MessageSquare, Pause, Pencil, Play, Plus, Search, Settings2, SlidersHorizontal, Square, Trash2 } from "lucide-react";
 import { api, errorMessage, isLive, syncNamespace, toAgent } from "../backend";
 import type { AgentEvent } from "../bindings/AgentEvent";
-import { Composer, Conversation, fileToBase64, useAgentConversation, useAgentGate, useOrbState } from "../components/Conversation";
+import type { Chat as ChatRecord } from "../bindings/Chat";
+import { legacyChatsKey, readLegacyChats } from "../chatStream";
+import { openTerminals } from "../components/shell";
+import { Composer, Conversation, fileToBase64, type ContextSource, useAgentConversation, useAgentGate, useOrbState } from "../components/Conversation";
 import { Skeleton, Status } from "../components/ui";
 import { Orb } from "../components/Orb";
 import { Pecten } from "../components/Pecten";
 import { Logo } from "../components/Logo";
 import { ChatSettingsModal } from "../components/ChatSettings";
+import { PlanCards } from "../components/PlanCards";
+import { ChangeCards } from "../components/ChangeCards";
+import { ChatApprovals } from "../components/ChatApprovals";
 import { CLAUDE_MODELS, ConnectProvider, modelLabel, providerModels, useModelChoices, useProviders } from "../components/Providers";
 import type { ModelProvider } from "../bindings/ModelProvider";
 import { useNamespaced, useStore, useToast } from "../store";
@@ -51,7 +57,50 @@ const STARTERS = [
 // ---------- Chats: each is a stretch of the master agent's transcript ----------
 
 /** A chat begins at a moment (UTC "YYYY-MM-DD HH:MM:SS", as the core stamps events); "" is the very start. */
-interface ChatRec { id: string; title: string; since: string }
+interface ChatRec { id: string; title: string; since: string; preview?: string; archived?: boolean }
+
+const fromRecord = (r: ChatRecord): ChatRec => ({ id: r.id, title: r.title, since: r.since, preview: r.preview, archived: r.archived });
+
+/** Ctrl/⌘ K → "New chat": asked for before the Ask page may be open, so it waits here until it is. */
+let newChatAsked = false;
+export function askNewChat() {
+  newChatAsked = true;
+  window.dispatchEvent(new Event("kalypso:new-chat"));
+}
+
+/**
+ * The namespace's chats. In the desktop app they are stored by the core (#88); the first time,
+ * the ones this browser kept are moved over. The preview keeps them in the browser's storage.
+ */
+function useChats(ns: string, live: boolean) {
+  const [chats, setChats] = useState<ChatRec[]>(() => (live ? [] : loadChats(ns)));
+  const [ready, setReady] = useState(!live);
+  const reload = async () => setChats((await api.chatList(ns)).map(fromRecord));
+
+  useEffect(() => {
+    if (!live) { setChats(loadChats(ns)); return; }
+    let gone = false;
+    setReady(false);
+    (async () => {
+      try {
+        const old = readLegacyChats(ns);
+        if (old) {
+          await api.chatImport(ns, old);
+          localStorage.removeItem(legacyChatsKey(ns));
+        }
+      } catch { /* storage blocked: start from what the core has */ }
+      try {
+        const list = (await api.chatList(ns)).map(fromRecord);
+        if (!gone) setChats(list);
+      } finally {
+        if (!gone) setReady(true);
+      }
+    })();
+    return () => { gone = true; };
+  }, [ns, live]);
+  useEffect(() => { if (!live) saveChats(ns, chats); }, [chats, ns, live]);
+  return { chats, setChats, ready, reload };
+}
 
 const chatsKey = (ns: string) => `kalypso.chats.${ns}`;
 function loadChats(ns: string): ChatRec[] {
@@ -88,12 +137,27 @@ export function Chat() {
   const master = useMemo(() => (live ? agents.find((a) => a.master) : SAMPLE_MASTER), [agents, live]);
   const team = agents.filter((a) => !a.master);
   const convo = useAgentConversation(state.ns, master);
-  const [chats, setChats] = useState<ChatRec[]>(() => loadChats(state.ns));
-  const [open, setOpen] = useState(chats.length - 1);
+  const { chats, setChats, ready, reload } = useChats(state.ns, live);
+  // null: the current (newest) chat.
+  const [openId, setOpenId] = useState<string | null>(null);
   const [member, setMember] = useState<string | null>(null);
+  const [query, setQuery] = useState("");
+  const [found, setFound] = useState<string[] | null>(null);
+  const [renaming, setRenaming] = useState<{ id: string; title: string } | null>(null);
   const viewing = team.find((a) => a.id === member);
+  const latest = chats.length - 1;
+  const openAt = chats.findIndex((c) => c.id === openId);
+  const open = openAt < 0 ? latest : openAt;
+  const setOpen = (i: number) => setOpenId(i === latest ? null : chats[i]?.id ?? null);
 
-  useEffect(() => saveChats(state.ns, chats), [chats, state.ns]);
+  // Search titles and what was said; the preview searches titles only.
+  useEffect(() => {
+    const q = query.trim();
+    if (!q) return setFound(null);
+    if (!live) return setFound(chats.filter((c) => c.title.toLowerCase().includes(q.toLowerCase())).map((c) => c.id));
+    const t = window.setTimeout(() => { api.chatSearch(state.ns, q).then(setFound).catch(() => setFound([])); }, 200);
+    return () => window.clearTimeout(t);
+  }, [query, state.ns, live, chats]);
   // Show more history once there is more than one chat.
   useEffect(() => { if (chats.length > 1 && convo.hasEarlier) convo.showEarlier(); }, [chats.length, convo.hasEarlier]);
 
@@ -102,20 +166,67 @@ export function Chat() {
     const current = chats[chats.length - 1];
     if (!inChat(convo.events, chats, chats.length - 1).length && current) return setOpen(chats.length - 1);
     try {
-      if (live) await api.masterNewChat(state.ns);
+      if (live) {
+        await api.chatCreate(state.ns);
+        await reload();
+      } else {
+        setChats([...chats, { id: `c${Date.now()}`, title: "", since: utcNow() }]);
+      }
       await syncNamespace(state.ns, dispatch);
     } catch (e) {
       return toast(errorMessage(e), "err");
     }
-    const next = [...chats, { id: `c${Date.now()}`, title: "", since: utcNow() }];
-    setChats(next);
-    setOpen(next.length - 1);
+    setOpenId(null);
   };
 
-  if (loading) return <div className="chat"><div className="chat-main" style={{ padding: 32 }}><Skeleton rows={4} /></div></div>;
+  // Ctrl/⌘ K → New chat, whether the page was open or not.
+  const newChatRef = useRef(newChat);
+  newChatRef.current = newChat;
+  useEffect(() => {
+    if (!ready) return;
+    const on = () => { if (newChatAsked) { newChatAsked = false; newChatRef.current(); } };
+    on();
+    window.addEventListener("kalypso:new-chat", on);
+    return () => window.removeEventListener("kalypso:new-chat", on);
+  }, [ready]);
 
-  const titled = chats.map((c, i) => ({ ...c, title: c.title || titleOf(inChat(convo.events, chats, i)) }));
-  const listed = titled.map((c, i) => ({ ...c, i })).filter((c) => c.title || c.i === chats.length - 1).reverse();
+  const rename = async (id: string, title: string) => {
+    setRenaming(null);
+    try {
+      if (live) await api.chatRename(state.ns, id, title);
+      setChats((cs) => cs.map((c) => (c.id === id ? { ...c, title: title.trim() } : c)));
+    } catch (e) { toast(errorMessage(e), "err"); }
+  };
+  const archive = async (id: string, archived: boolean) => {
+    try {
+      if (live) await api.chatArchive(state.ns, id, archived);
+      setChats((cs) => cs.map((c) => (c.id === id ? { ...c, archived } : c)));
+      if (archived && id === openId) setOpenId(null);
+      toast(archived ? "Chat archived. Search finds it." : "Chat back in the list");
+    } catch (e) { toast(errorMessage(e), "err"); }
+  };
+  const remove = async (id: string) => {
+    if (!window.confirm("Delete this chat and everything said in it? This can't be undone.")) return;
+    try {
+      if (live) {
+        await api.chatDelete(state.ns, id);
+        await reload();
+        await syncNamespace(state.ns, dispatch);
+      } else {
+        setChats((cs) => (cs.length > 1 ? cs.filter((c) => c.id !== id) : cs));
+      }
+      setOpenId(null);
+      toast("Chat deleted");
+    } catch (e) { toast(errorMessage(e), "err"); }
+  };
+
+  if (loading || !ready) return <div className="chat"><div className="chat-main" style={{ padding: 32 }}><Skeleton rows={4} /></div></div>;
+
+  const titled = chats.map((c, i) => ({ ...c, label: c.title || c.preview || titleOf(inChat(convo.events, chats, i)) }));
+  const listed = titled
+    .map((c, i) => ({ ...c, i }))
+    .filter((c) => (found ? found.includes(c.id) : (c.label || c.i === latest) && !c.archived))
+    .reverse();
 
   return (
     <div className="chat">
@@ -128,10 +239,11 @@ export function Chat() {
           events={inChat(convo.events, chats, open)}
           runs={convo.runs}
           loading={convo.loading}
-          past={open !== chats.length - 1}
-          toLatest={() => setOpen(chats.length - 1)}
+          past={open !== latest}
+          toLatest={() => setOpenId(null)}
           send={convo.send}
           hasKey={!live || (master ? connected.some((p) => p.id === providerOf(master.model)) : connected.length > 0)}
+          plans={<><ChatApprovals ns={state.ns} /><PlanCards ns={state.ns} since={chats[open]?.since ?? ""} until={chats[open + 1]?.since ?? ""} agents={team} /><ChangeCards ns={state.ns} since={chats[open]?.since ?? ""} until={chats[open + 1]?.since ?? ""} masterId={master?.id} /></>}
         />
       )}
       <aside className="chat-side" aria-label="Chats and agents">
@@ -139,13 +251,41 @@ export function Chat() {
           <Plus size={15} /> New chat
         </button>
         <div className="chat-side-label">Chats</div>
+        <label className="chat-search">
+          <Search size={12} />
+          <input value={query} onChange={(e) => setQuery(e.target.value)} placeholder="Search chats" aria-label="Search chats" spellCheck={false}
+            onKeyDown={(e) => { if (e.key === "Escape") setQuery(""); }} />
+        </label>
         <div className="chat-list">
-          {listed.map((c) => (
-            <button key={c.id} className={`chat-item ${!viewing && c.i === open ? "on" : ""}`} onClick={() => { setMember(null); setOpen(c.i); }}>
-              <MessageSquare size={13} />
-              <span className="clip">{c.title || "New chat"}</span>
-            </button>
+          {listed.map((c) => renaming?.id === c.id ? (
+            <form key={c.id} className="chat-item on" onSubmit={(e) => { e.preventDefault(); rename(c.id, renaming.title); }}>
+              <Pencil size={13} />
+              <input className="chat-rename" autoFocus value={renaming.title} maxLength={120} aria-label="Chat name"
+                onChange={(e) => setRenaming({ id: c.id, title: e.target.value })}
+                onBlur={() => rename(c.id, renaming.title)}
+                onKeyDown={(e) => { if (e.key === "Escape") setRenaming(null); }} />
+            </form>
+          ) : (
+            <div key={c.id} className={`chat-item ${!viewing && c.i === open ? "on" : ""}`}>
+              <button className="chat-item-open" onClick={() => { setMember(null); setOpen(c.i); }} onDoubleClick={() => setRenaming({ id: c.id, title: c.title || c.label })}>
+                <MessageSquare size={13} />
+                <span className="clip">{c.label || "New chat"}</span>
+                {c.archived && <span className="faint small">archived</span>}
+              </button>
+              <span className="chat-item-acts">
+                <button className="btn ghost sm icon" onClick={() => setRenaming({ id: c.id, title: c.title || c.label })} title="Rename" aria-label="Rename"><Pencil size={11} /></button>
+                {c.i !== latest && (
+                  <>
+                    <button className="btn ghost sm icon" onClick={() => archive(c.id, !c.archived)} title={c.archived ? "Back to the list" : "Archive"} aria-label={c.archived ? "Unarchive" : "Archive"}>
+                      {c.archived ? <ArchiveRestore size={11} /> : <Archive size={11} />}
+                    </button>
+                    <button className="btn ghost sm icon danger" onClick={() => remove(c.id)} title="Delete" aria-label="Delete"><Trash2 size={11} /></button>
+                  </>
+                )}
+              </span>
+            </div>
           ))}
+          {found && listed.length === 0 && <p className="chat-side-empty">No chat mentions that.</p>}
         </div>
         <div className="chat-side-label">
           Crew <span className="faint">{team.filter((a) => a.status === "running").length ? `${team.filter((a) => a.status === "running").length} working` : ""}</span>
@@ -175,10 +315,12 @@ interface MasterProps {
   toLatest: () => void;
   send: (text: string) => Promise<void>;
   hasKey: boolean;
+  /** kalypso's plans for this chat (#89), shown above the message box. */
+  plans: React.ReactNode;
 }
 
 /** The conversation with kalypso: a start screen for a new chat, the thread after. */
-function MasterThread({ master, events, runs, loading, past, toLatest, send: sampleSend, hasKey }: MasterProps) {
+function MasterThread({ master, events, runs, loading, past, toLatest, send: sampleSend, hasKey, plans }: MasterProps) {
   const { state, dispatch } = useStore();
   const toast = useToast();
   const live = isLive();
@@ -207,7 +349,9 @@ function MasterThread({ master, events, runs, loading, past, toLatest, send: sam
         m = toAgent(await api.masterEnsure(state.ns, await startModel(state.ns)));
         await sync();
       }
-      if (m.status === "paused") throw new Error("kalypso is paused. Resume it first.");
+      if (m.status === "paused") {
+        throw new Error(/^budget:/i.test(m.statusReason ?? "") ? `kalypso is paused at the budget (${m.statusReason!.replace(/^budget:\s*/i, "")}). Raise it on Spend, then resume.` : "kalypso is paused. Resume it first.");
+      }
       if (!["running", "starting", "restarting"].includes(m.status)) {
         await api.agentStart(state.ns, m.id);
         await sync();
@@ -230,6 +374,18 @@ function MasterThread({ master, events, runs, loading, past, toLatest, send: sam
     }
     return api.agentAttach(state.ns, m.id, file.name, await fileToBase64(file));
   };
+
+  // Context for a message (#88): what an open terminal shows, or a task from the Board.
+  const sources: ContextSource[] = [
+    { kind: "terminal", label: "Terminal output", items: async () => openTerminals().map((t) => ({ label: `Terminal · ${t.label}`, body: t.text })) },
+    ...(live ? [{
+      kind: "task" as const, label: "Board tasks",
+      items: async () => (await api.taskList(state.ns)).slice(0, 30).map((t) => ({
+        label: `Task · ${t.title}`,
+        body: [`Title: ${t.title}`, `Status: ${t.status}${t.status_note ? ` (${t.status_note})` : ""}`, t.description && `Description:\n${t.description}`, t.result && `Result:\n${t.result.slice(0, 4000)}`].filter(Boolean).join("\n\n"),
+      })),
+    }] : []),
+  ];
 
   const act = (done: string, fn: () => Promise<unknown>) => {
     setBusy(true);
@@ -277,7 +433,10 @@ function MasterThread({ master, events, runs, loading, past, toLatest, send: sam
   );
 
   const keyCard = !hasKey && <ConnectModel master={master} />;
+  // Paused by the gateway at the budget (#88): say why, and where to raise it.
+  const budgetStop = master?.status === "paused" && /^budget:/i.test(master.statusReason ?? "") ? master.statusReason!.replace(/^budget:\s*/i, "") : "";
   const blocked = !hasKey ? <>Connect a model above to start.</>
+    : budgetStop ? <>Paused at the budget: {budgetStop}. <button className="link" onClick={() => dispatch({ type: "view", view: "budget" })}>Raise it on Spend</button>, then <button className="link" disabled={busy} onClick={() => act("kalypso resumed", () => api.agentResume(state.ns, master!.id))}>resume</button>.</>
     : master?.status === "paused" ? <>kalypso is paused. <button className="link" disabled={busy} onClick={() => act("kalypso resumed", () => api.agentResume(state.ns, master.id))}>Resume it</button> to continue.</>
     : undefined;
 
@@ -291,7 +450,7 @@ function MasterThread({ master, events, runs, loading, past, toLatest, send: sam
             <h1 className="chat-hello">What should we work on?</h1>
             <p className="chat-hello-sub">kalypso plans the work, creates agents for each part, and reports back here.</p>
             {keyCard}
-            <Composer onSend={send} placeholder="Ask anything, or describe the work" autoFocus value={draft} onValue={type} large blocked={blocked} attach={live ? attachForMaster : undefined} />
+            <Composer onSend={send} placeholder="Ask anything, or describe the work" autoFocus value={draft} onValue={type} large blocked={blocked} attach={live ? attachForMaster : undefined} sources={sources} />
             {hasKey && (
               <div className="chat-starters">
                 {STARTERS.map((s) => <button key={s} className="chat-starter" onClick={() => type(s)}>{s}</button>)}
@@ -307,12 +466,13 @@ function MasterThread({ master, events, runs, loading, past, toLatest, send: sam
     <section className="chat-main" aria-label="Conversation with kalypso">
       {head}
       <Conversation events={events} runs={runs} loading={loading} working={working} pending={pending} onRetry={past ? undefined : retry} who={{ name: "kalypso", mark: <Logo size={26} fine /> }} />
+      {plans}
       {past ? (
         <div className="cv-composer blocked"><div className="cv-composer-foot"><span className="cv-composer-hint">This is an earlier chat. <button className="link" onClick={toLatest}>Go to the current one</button> to keep talking.</span></div></div>
       ) : (
         <>
           {keyCard && <div className="chat-key-wrap">{keyCard}</div>}
-          <Composer onSend={send} placeholder="Message kalypso" value={draft} onValue={type} blocked={blocked} attach={live ? attachForMaster : undefined} />
+          <Composer onSend={send} placeholder="Message kalypso" value={draft} onValue={type} blocked={blocked} attach={live ? attachForMaster : undefined} sources={sources} />
         </>
       )}
     </section>

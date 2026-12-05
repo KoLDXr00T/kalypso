@@ -28,4 +28,29 @@ review_note: string, attempts: number, created_at: string, started_at: string | 
 /**
  * Over every attempt, including the one running now.
  */
-seconds: number, cost_usd: number, };
+seconds: number, cost_usd: number, 
+/**
+ * The plan it belongs to ("" for tasks made on the Board).
+ */
+plan_id: string, 
+/**
+ * Tasks that must be done before this one starts.
+ */
+depends_on: Array<string>, 
+/**
+ * "user" (made on the Board, reviewed by a person) or "kalypso" (delegated; done when answered).
+ */
+created_by: string, 
+/**
+ * Attempts a failure may use before it stays failed.
+ */
+max_attempts: number, 
+/**
+ * Extra instructions sent while it ran; each one is answered before the task ends.
+ */
+steers: number, 
+/**
+ * A command run in the agent's sandbox when it says it's done; the task counts as done only
+ * when it exits 0. "" for none.
+ */
+verify: string, };

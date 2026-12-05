@@ -7,6 +7,7 @@ import { ContributionGraph } from "../components/ContributionGraph";
 import { api, isLive, openUrl, useBudgetOverview } from "../backend";
 import { BudgetBlocks } from "./Budget";
 import type { ViewId } from "../types";
+import { useChanges } from "../changesData";
 
 // Quick actions open the target page with its create form already showing.
 const ACTIONS: { view: ViewId | "terminal"; label: string; hint: string; icon: LucideIcon; compose: boolean }[] = [
@@ -24,6 +25,8 @@ export function Overview() {
   const { namespace, repos } = useNamespaced();
   const repoIds = new Set(repos.map((r) => r.id));
   const nsCommits = state.commits.filter((c) => repoIds.has(c.repoId));
+  // The desktop app's year of commits from GitHub (#29).
+  const { data: changes } = useChanges(state.ns);
   const { overview: budget } = useBudgetOverview(state.ns);
 
   return (
@@ -44,8 +47,9 @@ export function Overview() {
       </div>
 
       {isLive() && <GettingStarted />}
-      {/* The desktop app shows the graph once real commits arrive (#29, #100). */}
-      {(!isLive() || nsCommits.length > 0) && <ContributionGraph commits={nsCommits} seed={state.ns.length * 131 + 7} history={!isLive()} />}
+      {/* The year of commits: sample history in the preview, GitHub through the core in the app (#29). */}
+      {!isLive() && <ContributionGraph commits={nsCommits} seed={state.ns.length * 131 + 7} />}
+      {isLive() && changes && changes.contributions.length > 0 && <ContributionGraph commits={[]} seed={0} history={false} counts={changes.contributions} />}
     </>
   );
 }

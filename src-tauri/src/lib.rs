@@ -3,6 +3,8 @@
 
 pub mod agent;
 pub mod budget;
+pub mod changes;
+pub mod chats;
 pub mod egress;
 pub mod error;
 pub mod events;
@@ -10,8 +12,14 @@ pub mod forward;
 pub mod gateway;
 pub mod github;
 pub mod ipc;
+pub mod kx_changes;
+pub mod links;
 pub mod mcp;
+pub mod memory;
+pub mod metrics;
 pub mod ns;
+pub mod ns_guard;
+pub mod ops;
 pub mod policy;
 pub mod prompts;
 pub mod providers;
@@ -75,6 +83,12 @@ pub fn register<R: tauri::Runtime>(builder: tauri::Builder<R>) -> tauri::Builder
         ipc::setup_key_check,
         ipc::app_restart,
         ipc::audit_list,
+        ipc::data_info,
+        ipc::data_backup,
+        ipc::data_restore,
+        ipc::data_restore_cancel,
+        ipc::data_set_retention,
+        ipc::data_prune,
         ipc::settings_get,
         ipc::settings_set,
         ipc::ns_list,
@@ -124,12 +138,35 @@ pub fn register<R: tauri::Runtime>(builder: tauri::Builder<R>) -> tauri::Builder
         ipc::master_get,
         ipc::master_ensure,
         ipc::master_new_chat,
+        ipc::chat_list,
+        ipc::chat_create,
+        ipc::chat_rename,
+        ipc::chat_archive,
+        ipc::chat_delete,
+        ipc::chat_search,
+        ipc::chat_import,
+        ipc::kx_changes,
+        ipc::kx_undo,
+        ipc::metrics_query,
+        ipc::cleanup_report,
+        ipc::cleanup_set,
+        ipc::connection_list,
+        ipc::connection_create,
+        ipc::connection_test,
+        ipc::connection_delete,
+        ipc::changes_overview,
+        ipc::changes_follow,
+        ipc::changes_unfollow,
+        ipc::changes_sync,
+        ipc::changes_commit_files,
         ipc::provider_list,
         ipc::provider_save,
         ipc::provider_remove,
         ipc::provider_models,
         ipc::agent_attach,
         ipc::agent_new_conversation,
+        ipc::agent_session,
+        ipc::agent_continue_from,
         ipc::mcp_list,
         ipc::mcp_assign,
         ipc::skill_list,
@@ -140,6 +177,12 @@ pub fn register<R: tauri::Runtime>(builder: tauri::Builder<R>) -> tauri::Builder
         ipc::mcp_save,
         ipc::mcp_delete,
         ipc::task_list,
+        ipc::plan_list,
+        ipc::task_activity,
+        ipc::task_retry,
+        ipc::task_cancel,
+        ipc::plan_steer,
+        ipc::plan_stop,
         ipc::task_create,
         ipc::task_update,
         ipc::task_move,
@@ -243,6 +286,7 @@ pub fn run() {
         events::spawn_usage_events(app.handle().clone(), gw.subscribe());
         events::spawn_budget_alerts(app.handle().clone(), gw.subscribe_alerts());
         events::spawn_policy_events(app.handle().clone(), gw.approvals.subscribe(), gw.subscribe_policy_log());
+        events::spawn_approval_settled(app.handle().clone(), gw.approvals.subscribe_settled());
         // Agents that were running when KALYPSO quit aren't supervised any more.
         gateway::secrets::reset_after_restart(&db)?;
         let reset = agent::reset_after_restart(&db)?;
@@ -260,7 +304,40 @@ pub fn run() {
         events::spawn_task_events(app.handle().clone(), board.subscribe());
         // The master agent manages the others through the gateway.
         gw.set_agents(agents.clone());
+        gw.set_board(board.clone());
+        {
+            // kalypso stopping or deleting a sandbox (`kx`) closes what the window holds on it.
+            let app = app.handle().clone();
+            gw.set_sandbox_gone(Box::new(move |ns, id| {
+                if let Some(s) = app.try_state::<ipc::AppState>() {
+                    s.forwards.close_sandbox(id);
+                    s.terminals.close_sandbox(ns, id);
+                }
+            }));
+        }
         events::spawn_agent_events(app.handle().clone(), agents.clone(), gw.subscribe_blocks());
+        // Store upkeep (#130): a daily backup and the retention clean-up, checked hourly.
+        {
+            let db = db.clone();
+            tauri::async_runtime::spawn(async move {
+                tokio::time::sleep(std::time::Duration::from_secs(60)).await;
+                loop {
+                    let db2 = db.clone();
+                    let _ = tokio::task::spawn_blocking(move || {
+                        if let Err(e) = db2.daily_backup_if_due() {
+                            tracing::warn!(error = %e, "daily backup failed");
+                        }
+                        match db2.prune() {
+                            Ok(r) if r.runs > 0 => tracing::info!(runs = r.runs, events = r.events, freed = r.freed, "old runs removed"),
+                            Ok(_) => {}
+                            Err(e) => tracing::warn!(error = %e, "retention clean-up failed"),
+                        }
+                    })
+                    .await;
+                    tokio::time::sleep(std::time::Duration::from_secs(3600)).await;
+                }
+            });
+        }
         // GitHub accounts (#100): checked as KALYPSO starts, then hourly, so a revoked token
         // shows "Reconnect" and expiring ones are refreshed before they lapse.
         let github = github::GitHub::default();
@@ -288,6 +365,9 @@ pub fn run() {
         // No engine yet (Podman or Docker not running, or started after KALYPSO): keep looking,
         // and connect as soon as one answers, without a restart.
         events::spawn_engine_watcher(app.handle().clone());
+        events::spawn_metrics(app.handle().clone());
+        events::spawn_links(app.handle().clone());
+        events::spawn_changes(app.handle().clone());
         Ok(())
     })
     .run(tauri::generate_context!())

@@ -14,7 +14,11 @@ pub const USAGE: &str = "usage://event";
 pub const BUDGET_ALERT: &str = "budget://alert";
 pub const POLICY_APPROVAL: &str = "policy://approval";
 pub const POLICY_LOG: &str = "policy://log";
+/// An approval stopped waiting (answered anywhere, or timed out); the payload is its id.
+pub const POLICY_SETTLED: &str = "policy://settled";
 pub const AGENT_UPDATE: &str = "agent://update";
+/// Part of a reply still being written (`AgentDelta`); never stored.
+pub const AGENT_DELTA: &str = "agent://delta";
 /// A namespace's Board changed (src/task.rs); the payload is the namespace.
 pub const TASK_CHANGED: &str = "task://changed";
 
@@ -175,6 +179,20 @@ pub fn spawn_agent_events(
     mut blocks: tokio::sync::broadcast::Receiver<crate::gateway::BudgetBlocked>,
 ) {
     let mut updates = agents.subscribe();
+    let mut deltas = agents.subscribe_deltas();
+    let live = app.clone();
+    tauri::async_runtime::spawn(async move {
+        loop {
+            match deltas.recv().await {
+                Ok(d) => {
+                    let _ = live.emit(AGENT_DELTA, &d);
+                }
+                // A missed piece only shows late: the full text replaces it when it's stored.
+                Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => continue,
+                Err(_) => return,
+            }
+        }
+    });
     tauri::async_runtime::spawn(async move {
         loop {
             match updates.recv().await {
@@ -189,7 +207,7 @@ pub fn spawn_agent_events(
     tauri::async_runtime::spawn(async move {
         loop {
             match blocks.recv().await {
-                Ok(b) => agents.on_budget_block(&b.ns, &b.key_id, &b.reason).await,
+                Ok(b) => agents.on_budget_block(&b.ns, &b.key_id, &b.reason, b.namespace).await,
                 Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => continue,
                 Err(_) => return,
             }
@@ -208,6 +226,107 @@ pub fn spawn_task_events(app: AppHandle, mut changes: tokio::sync::broadcast::Re
                 Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => continue,
                 Err(_) => return,
             }
+        }
+    });
+}
+
+/// Tell every window when an approval stops waiting, so the chat and the app-wide prompt agree.
+pub fn spawn_approval_settled(app: AppHandle, mut settled: tokio::sync::broadcast::Receiver<String>) {
+    tauri::async_runtime::spawn(async move {
+        loop {
+            match settled.recv().await {
+                Ok(id) => {
+                    let _ = app.emit(POLICY_SETTLED, &id);
+                }
+                Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => continue,
+                Err(_) => return,
+            }
+        }
+    });
+}
+
+/// The current minute's numbers per namespace (`MetricsTick`), every 2 s (#21).
+pub const METRICS_TICK: &str = "metrics://tick";
+
+/// Monitoring (#21): catch up on gateway usage since the last run, then keep the store current.
+/// Gauges (agents, sandboxes, CPU, memory) are sampled every 15 s; the current minute is rolled
+/// up and sent to the UI every 2 s. Sampling waits on the engine (about a second per sandbox),
+/// so it runs on its own and never holds up the ticks.
+pub fn spawn_metrics(app: AppHandle) {
+    let db = app.state::<AppState>().db.clone();
+    if let Err(e) = crate::metrics::backfill(&db) {
+        tracing::warn!(error = %e, "could not catch up on monitoring");
+    }
+    let sampler = app.clone();
+    tauri::async_runtime::spawn(async move {
+        loop {
+            let state = sampler.state::<AppState>();
+            let minute = crate::metrics::now_minute();
+            for (ns, values) in crate::metrics::states(&state.db).unwrap_or_default() {
+                let _ = crate::metrics::record(&state.db, &ns, minute, &values);
+                if state.rt.available() {
+                    if let Some(load) = crate::metrics::sandbox_load(&state.db, &state.rt, &ns).await {
+                        let _ = crate::metrics::record(&state.db, &ns, minute, &load);
+                    }
+                }
+            }
+            tokio::time::sleep(Duration::from_secs(15)).await;
+        }
+    });
+    tauri::async_runtime::spawn(async move {
+        loop {
+            match crate::metrics::ticks(&db) {
+                Ok(ticks) => {
+                    for t in ticks {
+                        let _ = app.emit(METRICS_TICK, &t);
+                    }
+                }
+                Err(e) => tracing::warn!(error = %e, "could not read this minute's numbers"),
+            }
+            tokio::time::sleep(Duration::from_secs(2)).await;
+        }
+    });
+}
+
+/// A namespace's links changed state (#23); the payload is the namespace.
+pub const LINKS_CHANGED: &str = "links://changed";
+
+/// Check every link every 10 s and tell the UI when one goes up or down (#23).
+pub fn spawn_links(app: AppHandle) {
+    tauri::async_runtime::spawn(async move {
+        loop {
+            let db = app.state::<AppState>().db.clone();
+            let mut changed = std::collections::BTreeSet::new();
+            for link in crate::links::all(&db).unwrap_or_default() {
+                let c = crate::links::check(&db, &link).await;
+                if crate::links::record(&db, &link, &c).unwrap_or(false) {
+                    changed.insert(link.ns.clone());
+                }
+            }
+            for ns in changed {
+                let _ = app.emit(LINKS_CHANGED, &ns);
+            }
+            tokio::time::sleep(crate::links::HEARTBEAT).await;
+        }
+    });
+}
+
+/// A namespace's Changes were synced (#29); the payload is the namespace.
+pub const CHANGES_SYNCED: &str = "changes://synced";
+
+/// Sync every namespace's followed repositories from GitHub every 60 s (#29).
+pub fn spawn_changes(app: AppHandle) {
+    tauri::async_runtime::spawn(async move {
+        loop {
+            let state = app.state::<AppState>();
+            for n in crate::ns::list(&state.db).unwrap_or_default() {
+                if crate::changes::followed(&state.db, &n.id).map(|f| f.is_empty()).unwrap_or(true) {
+                    continue;
+                }
+                crate::changes::sync_ns(&state.db, &state.vault, &state.github, &n.id).await;
+                let _ = app.emit(CHANGES_SYNCED, &n.id);
+            }
+            tokio::time::sleep(crate::changes::POLL).await;
         }
     });
 }

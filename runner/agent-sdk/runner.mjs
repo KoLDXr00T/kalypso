@@ -14,6 +14,7 @@ import http from "node:http";
 import net from "node:net";
 import path from "node:path";
 import readline from "node:readline";
+import { openSession, projectInstructions, transcript } from "./session.mjs";
 
 const SOCK = process.env.KALYPSO_GATEWAY_SOCK || "/run/kalypso/gateway/gateway.sock";
 const KEY_FILE = process.env.KALYPSO_GATEWAY_KEY_FILE || "/run/kalypso/secrets/KALYPSO_GATEWAY_KEY";
@@ -21,7 +22,31 @@ const AGENT_ID = process.env.KALYPSO_AGENT_ID || "agent";
 const STATE = path.join(process.env.KALYPSO_STATE_DIR || "/work/.kalypso", "agents", AGENT_ID);
 const MAX_TEXT = 8000;
 
-const emit = (event) => process.stdout.write(JSON.stringify(event) + "\n");
+// Partial reply text ("delta") is shown live but never stored: it is gathered for a moment and
+// sent as one line, so a fast model doesn't print a line per token. Any other event drops what
+// is still gathered, since the full text it belongs to has arrived (or the reply was cut short).
+const DELTA_MS = 50;
+let gathered = "";
+let gatherTimer = null;
+const write = (event) => process.stdout.write(JSON.stringify(event) + "\n");
+const flushDelta = () => {
+  if (gatherTimer) clearTimeout(gatherTimer);
+  gatherTimer = null;
+  if (gathered) write({ t: "delta", text: gathered });
+  gathered = "";
+};
+const delta = (text) => {
+  if (!text) return;
+  gathered += text;
+  if (gathered.length >= 4000) flushDelta();
+  else if (!gatherTimer) gatherTimer = setTimeout(flushDelta, DELTA_MS);
+};
+const emit = (event) => {
+  if (gatherTimer) clearTimeout(gatherTimer);
+  gatherTimer = null;
+  gathered = "";
+  write(event);
+};
 const clip = (s, n = MAX_TEXT) => (s.length > n ? s.slice(0, n) + ` … (${s.length - n} more characters)` : s);
 const fail = (text, code = 2) => {
   emit({ t: "error", text });
@@ -163,7 +188,9 @@ if (task) push(task);
 async function* messages() {
   for (;;) {
     while (queue.length) {
-      yield { type: "user", message: { role: "user", content: queue.shift() }, parent_tool_use_id: null, session_id: "" };
+      const text = queue.shift();
+      store.record([{ role: "user", text }]);
+      yield { type: "user", message: { role: "user", content: text }, parent_tool_use_id: null, session_id: "" };
     }
     if (closed) return;
     await new Promise((r) => (wake = r));
@@ -174,7 +201,15 @@ async function* messages() {
 // Resume the previous conversation after a restart, so a crash does not redo finished work.
 fs.mkdirSync(path.join(STATE, "home"), { recursive: true });
 const sessionFile = path.join(STATE, "session");
-const resume = fs.existsSync(sessionFile) ? fs.readFileSync(sessionFile, "utf8").trim() || undefined : undefined;
+const local = fs.existsSync(sessionFile) ? fs.readFileSync(sessionFile, "utf8").trim() || undefined : undefined;
+// KALYPSO keeps the conversation (#128). Resume the SDK's own session when it is the one KALYPSO
+// last saw (or KALYPSO has nothing yet); otherwise (a new sandbox, another runtime or model was
+// here) start fresh and carry on from KALYPSO's transcript.
+const store = await openSession(AGENT_ID, "claude-sdk");
+const resume = local && (!store.view || !store.view.messages.length || store.view.native_id === local) ? local : undefined;
+const earlier = resume ? "" : transcript(store.view);
+// The model's context window, for the meter: Claude's default until the SDK reports it.
+let contextWindow = 200_000;
 
 const maxTurns = Number(process.env.KALYPSO_MAX_TURNS) || undefined;
 const role = (process.env.KALYPSO_ROLE || "").trim();
@@ -195,6 +230,9 @@ const append = [
   "Never answer with a bare refusal. If you can't or shouldn't do something, say why in one sentence and what you can do instead, then keep helping: one thing you decline doesn't change how you answer anything else.",
   ...(repoNotes || []),
   role && `Your role: ${role}`,
+  // The SDK reads CLAUDE.md from the working directory itself; AGENTS.md comes from here.
+  projectInstructions(workDir, false),
+  earlier && `Your conversation so far, kept by KALYPSO; carry on from where it ends:\n\n${earlier}`,
 ]
   .filter(Boolean)
   .join("\n");
@@ -253,6 +291,8 @@ const options = {
   cwd: workDir,
   maxTurns,
   resume,
+  // Replies stream in as they are written (shown live, stored once complete).
+  includePartialMessages: true,
   // KALYPSO is the permission system: the hook below asks it about every call.
   permissionMode: "bypassPermissions",
   allowDangerouslySkipPermissions: true,
@@ -289,8 +329,26 @@ try {
       }
     } else if (m.type === "system" && m.subtype === "init") {
       fs.writeFileSync(sessionFile, m.session_id);
+      store.record([], { native_id: m.session_id, model: m.model });
       emit({ t: "ready", text: `${m.model} · ${m.tools.length} tools${resume ? " · resumed" : ""}` });
+    } else if (m.type === "stream_event") {
+      // Only the agent's own reply streams, not the text of subagents it starts.
+      const e = m.event;
+      if (!m.parent_tool_use_id && e?.type === "content_block_delta" && e.delta?.type === "text_delta") delta(e.delta.text);
     } else if (m.type === "assistant") {
+      if (!m.parent_tool_use_id) {
+        const blocks = m.message.content ?? [];
+        const calls = blocks.filter((b) => b.type === "tool_use").map((b) => ({ id: b.id, name: b.name, input: b.input ?? {} }));
+        const said = blocks.filter((b) => b.type === "text").map((b) => b.text).join("\n");
+        const u = m.message.usage ?? {};
+        // How full the context is (#127): everything this call read, cached or not. The SDK and
+        // the API manage a Claude conversation's history; KALYPSO only shows it.
+        const context = (u.input_tokens ?? 0) + (u.cache_read_input_tokens ?? 0) + (u.cache_creation_input_tokens ?? 0);
+        store.record(
+          [{ role: "assistant", text: said, ...(calls.length ? { tool_calls: calls } : {}), model: m.message.model ?? "", input_tokens: u.input_tokens ?? 0, output_tokens: u.output_tokens ?? 0 }],
+          context ? { context_tokens: context, context_window: contextWindow } : {},
+        );
+      }
       for (const b of m.message.content ?? []) {
         if (b.type === "text" && b.text.trim()) emit({ t: "text", text: clip(b.text) });
         else if (b.type === "tool_use") emit({ t: "tool", text: summary(b.name, b.input) });
@@ -300,9 +358,16 @@ try {
       for (const b of m.message.content) {
         if (b.type !== "tool_result") continue;
         const text = typeof b.content === "string" ? b.content : (b.content ?? []).map((c) => c.text ?? "").join("\n");
+        if (!m.parent_tool_use_id) store.record([{ role: "tool", text: clip(text, 20000), tool_call_id: b.tool_use_id, is_error: !!b.is_error }]);
         if (text.trim()) emit({ t: "output", text: clip(text, 2000), error: !!b.is_error });
       }
     } else if (m.type === "result") {
+      // The SDK reports each model's window; remember it for the context meter.
+      const w = Object.values(m.modelUsage ?? {}).map((x) => x?.contextWindow).find((n) => n > 0);
+      if (w && w !== contextWindow) {
+        contextWindow = w;
+        store.record([], { context_window: w });
+      }
       const ok = m.subtype === "success" && !m.is_error;
       const cost = typeof m.total_cost_usd === "number" ? ` · about $${m.total_cost_usd.toFixed(4)}` : "";
       const turns = `${m.num_turns} turn${m.num_turns === 1 ? "" : "s"}`;
@@ -319,5 +384,6 @@ try {
   fail(`The agent stopped: ${e?.message ?? e}`, 1);
 }
 // stdin closed: the conversation is over. How the last task went is in the result event.
+await store.flush();
 shim?.close();
 process.exit(0);

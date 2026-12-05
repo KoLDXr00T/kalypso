@@ -2,6 +2,22 @@
 
 export type Memory = { id: string, text: string, 
 /**
+ * One line, for the index agents start with.
+ */
+abstract: string, 
+/**
+ * "namespace" (every agent) or "agent" (only the agent that saved it).
+ */
+scope: string, 
+/**
+ * The owner of an agent memory.
+ */
+agent_id: string | null, 
+/**
  * "you", or the agent that saved it.
  */
-source: string, created_at: string, };
+source: string, created_at: string, updated_at: string, 
+/**
+ * Times an agent recalled it.
+ */
+recalled: number, };

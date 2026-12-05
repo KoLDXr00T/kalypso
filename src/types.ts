@@ -1,5 +1,10 @@
-// Domain model shared by every view. Mirrors the Rust core's records
-// (see docs/ARCHITECTURE.md §5) so the mock store can be swapped for IPC.
+// The UI's view models (#4). Records from the core are never typed here: they arrive as the
+// generated bindings in src/bindings/ (ts-rs, from the Rust structs) and are turned into these
+// shapes by typed converters in backend.ts (toAgent, toPolicy, …), so a change on the Rust side
+// fails the TypeScript build at that converter instead of drifting. The same shapes carry the
+// sample data the browser preview runs on. Some names match a binding (Task, Policy, …) but not
+// its shape; import the binding under another name (`Task as TaskRecord`) where both are needed.
+
 
 export type ThemeId = "black" | "white" | "blossom" | "custom";
 
@@ -9,6 +14,7 @@ export type ViewId =
   | "analytics"
   | "agents"
   | "prompts"
+  | "memory"
   | "tracker"
   | "git"
   | "sandboxes"
@@ -92,8 +98,10 @@ export interface Connection {
   to: string; // agent id
   kind: ConnectionKind;
   protocol: "a2a" | "mcp" | "http" | "grpc";
-  status: "up" | "down";
+  status: "up" | "down" | "unknown";
   latencyMs: number;
+  /** Why it is down. */
+  reason?: string;
   twoWay?: boolean;
   remote?: string; // set when `to` is an address outside this machine
 }
@@ -247,6 +255,10 @@ export interface Task {
   /** Desktop app: changes asked for in the last review, sent with the next attempt. */
   reviewNote?: string;
   attempts?: number;
+  /** A command run in the agent's sandbox when it says it's done; the task is done only when it exits 0. */
+  verify?: string;
+  /** Attempts before it stays failed. */
+  maxAttempts?: number;
 }
 
 export interface Repo {
@@ -278,7 +290,7 @@ export interface PullRequest {
   title: string;
   author: string;
   isAgent: boolean;
-  ci: "passing" | "failing" | "pending";
+  ci: "passing" | "failing" | "pending" | "none";
   review: "approved" | "changes" | "waiting";
   updated: string;
 }

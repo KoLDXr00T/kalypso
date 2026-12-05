@@ -185,6 +185,42 @@ pub fn audit_list(s: State<'_, AppState>, ns: Option<String>, action: Option<Str
     s.db.audit_list(ns.as_deref(), action.as_deref(), limit.unwrap_or(200))
 }
 
+// ---------- Data: backups, restore and retention (#130) ----------
+
+#[tauri::command]
+pub fn data_info(s: State<'_, AppState>) -> Result<crate::store::data::DataInfo> {
+    s.db.data_info()
+}
+
+#[tauri::command]
+pub fn data_backup(s: State<'_, AppState>) -> Result<crate::store::data::BackupInfo> {
+    let b = s.db.backup_now()?;
+    s.db.audit(None, "user", "data.backup", &b.name)?;
+    Ok(b)
+}
+
+#[tauri::command]
+pub fn data_restore(s: State<'_, AppState>, name: String) -> Result<()> {
+    s.db.schedule_restore(&name)?;
+    s.db.audit(None, "user", "data.restore", &name)
+}
+
+#[tauri::command]
+pub fn data_restore_cancel(s: State<'_, AppState>) -> Result<()> {
+    s.db.cancel_restore()
+}
+
+#[tauri::command]
+pub fn data_set_retention(s: State<'_, AppState>, days: u32) -> Result<()> {
+    s.db.set_retention_days(days)?;
+    s.db.audit(None, "user", "data.retention", &days.to_string())
+}
+
+#[tauri::command]
+pub fn data_prune(s: State<'_, AppState>) -> Result<crate::store::data::PruneReport> {
+    s.db.prune()
+}
+
 // ---------- Settings ----------
 
 #[tauri::command]
@@ -225,9 +261,7 @@ pub fn secret_list(s: State<'_, AppState>, ns: String) -> Result<Vec<SecretMeta>
 #[tauri::command]
 pub async fn secret_set(s: State<'_, AppState>, ns: String, key: String, value: String, scope: String) -> Result<SecretMeta> {
     ensure_ns(&s, &ns)?;
-    let meta = s.vault.set(&s.db, &ns, &key, &value, &scope)?;
-    sandbox::redeliver_running(&s.db, &s.vault, &s.rt, &ns).await;
-    Ok(meta)
+    crate::ops::secret_set(&s.db, &s.vault, &s.rt, &ns, &key, &value, &scope).await
 }
 
 #[tauri::command]
@@ -401,10 +435,7 @@ pub async fn sandbox_create(s: State<'_, AppState>, ns: String, spec: NewSandbox
 
 #[tauri::command]
 pub async fn sandbox_start(s: State<'_, AppState>, ns: String, id: String) -> Result<SandboxRecord> {
-    let rec = sandbox::start(&s.db, &s.rt, &ns, &id).await?;
-    // The secrets folder is in memory, so it is empty after every (re)start.
-    sandbox::deliver_secrets(&s.db, &s.vault, &s.rt, &ns, &id).await?;
-    Ok(rec)
+    crate::ops::sandbox_start(&s.db, &s.vault, &s.rt, &ns, &id).await
 }
 
 #[tauri::command]
@@ -414,9 +445,7 @@ pub async fn sandbox_pause(s: State<'_, AppState>, ns: String, id: String) -> Re
 
 #[tauri::command]
 pub async fn sandbox_stop(s: State<'_, AppState>, ns: String, id: String) -> Result<SandboxRecord> {
-    // Agents first, so their exit isn't mistaken for a crash and restarted.
-    s.agents.stop_sandbox(&ns, &id, "its sandbox was stopped").await;
-    let rec = sandbox::stop(&s.db, &s.rt, &ns, &id).await?;
+    let rec = crate::ops::sandbox_stop(&s.db, &s.rt, &s.agents, &ns, &id).await?;
     s.forwards.close_sandbox(&id);
     s.terminals.close_sandbox(&ns, &id);
     Ok(rec)
@@ -424,8 +453,7 @@ pub async fn sandbox_stop(s: State<'_, AppState>, ns: String, id: String) -> Res
 
 #[tauri::command]
 pub async fn sandbox_delete(s: State<'_, AppState>, ns: String, id: String) -> Result<()> {
-    s.agents.stop_sandbox(&ns, &id, "its sandbox was deleted").await;
-    sandbox::remove(&s.db, &s.rt, &ns, &id).await?;
+    crate::ops::sandbox_delete(&s.db, &s.rt, &s.agents, &ns, &id).await?;
     s.forwards.close_sandbox(&id);
     s.terminals.close_sandbox(&ns, &id);
     Ok(())
@@ -449,20 +477,13 @@ pub fn agent_create(s: State<'_, AppState>, ns: String, agent: NewAgent) -> Resu
 #[tauri::command]
 pub async fn agent_update(s: State<'_, AppState>, ns: String, id: String, patch: AgentPatch) -> Result<AgentRecord> {
     ensure_ns(&s, &ns)?;
-    // New grants, or a move to another sandbox, change which secrets running sandboxes hold.
-    let regrant = patch.secrets.is_some() || patch.sandbox_id.is_some();
-    let a = agent::update(&s.db, &ns, &id, patch)?;
-    if regrant {
-        sandbox::redeliver_running(&s.db, &s.vault, &s.rt, &ns).await;
-    }
-    Ok(a)
+    crate::ops::agent_update(&s.db, &s.vault, &s.rt, &ns, &id, patch).await
 }
 
 #[tauri::command]
 pub async fn agent_delete(s: State<'_, AppState>, ns: String, id: String) -> Result<()> {
     ensure_ns(&s, &ns)?;
-    s.agents.stop(&ns, &id, "deleted").await?;
-    agent::delete(&s.db, &ns, &id)
+    crate::ops::agent_delete(&s.db, &s.agents, &ns, &id).await
 }
 
 #[tauri::command]
@@ -474,6 +495,12 @@ pub async fn agent_start(s: State<'_, AppState>, ns: String, id: String) -> Resu
 #[tauri::command]
 pub async fn agent_stop(s: State<'_, AppState>, ns: String, id: String) -> Result<AgentRecord> {
     ensure_ns(&s, &ns)?;
+    // Stopping kalypso also stops the work it set going, unless the user turned that off (#160).
+    if agent::get(&s.db, &ns, &id)?.master {
+        if let Some(m) = agent::master::stop(&s.db, &s.agents, &s.board, &ns).await? {
+            return Ok(m);
+        }
+    }
     s.agents.stop(&ns, &id, "stopped by you").await
 }
 
@@ -520,7 +547,61 @@ pub async fn master_ensure(s: State<'_, AppState>, ns: String, model: Option<Str
 #[tauri::command]
 pub async fn master_new_chat(s: State<'_, AppState>, ns: String) -> Result<Option<AgentRecord>> {
     ensure_ns(&s, &ns)?;
-    agent::master::new_chat(&s.db, &s.rt, &s.agents, &ns).await
+    agent::master::new_chat(&s.db, &s.rt, &s.agents, &s.board, &ns).await
+}
+
+// ---------- Chats on the Ask page ----------
+
+/// The namespace's chats, oldest first (archived ones too); there is always at least one.
+#[tauri::command]
+pub fn chat_list(s: State<'_, AppState>, ns: String) -> Result<Vec<crate::chats::Chat>> {
+    ensure_ns(&s, &ns)?;
+    crate::chats::list(&s.db, &ns)
+}
+
+/// A new chat: the master agent starts a fresh conversation, and earlier chats stay readable.
+#[tauri::command]
+pub async fn chat_create(s: State<'_, AppState>, ns: String) -> Result<crate::chats::Chat> {
+    ensure_ns(&s, &ns)?;
+    agent::master::new_chat(&s.db, &s.rt, &s.agents, &s.board, &ns).await?;
+    crate::chats::create(&s.db, &ns)
+}
+
+#[tauri::command]
+pub fn chat_rename(s: State<'_, AppState>, ns: String, id: String, title: String) -> Result<crate::chats::Chat> {
+    ensure_ns(&s, &ns)?;
+    crate::chats::rename(&s.db, &ns, &id, &title)
+}
+
+#[tauri::command]
+pub fn chat_archive(s: State<'_, AppState>, ns: String, id: String, archived: bool) -> Result<crate::chats::Chat> {
+    ensure_ns(&s, &ns)?;
+    crate::chats::archive(&s.db, &ns, &id, archived)
+}
+
+/// Delete a chat and what was said in it. Deleting the current chat starts a new one first.
+#[tauri::command]
+pub async fn chat_delete(s: State<'_, AppState>, ns: String, id: String) -> Result<()> {
+    ensure_ns(&s, &ns)?;
+    if crate::chats::is_newest(&s.db, &ns, &id)? {
+        agent::master::new_chat(&s.db, &s.rt, &s.agents, &s.board, &ns).await?;
+        crate::chats::create(&s.db, &ns)?;
+    }
+    crate::chats::delete(&s.db, &ns, &id)
+}
+
+/// The ids of chats whose name or transcript contains `query`.
+#[tauri::command]
+pub fn chat_search(s: State<'_, AppState>, ns: String, query: String) -> Result<Vec<String>> {
+    ensure_ns(&s, &ns)?;
+    crate::chats::search(&s.db, &ns, &query)
+}
+
+/// One-time move of the chats this namespace kept in the browser's storage.
+#[tauri::command]
+pub fn chat_import(s: State<'_, AppState>, ns: String, chats: Vec<crate::chats::ChatImport>) -> Result<usize> {
+    ensure_ns(&s, &ns)?;
+    crate::chats::import(&s.db, &ns, &chats)
 }
 
 // ---------- Prompts, chat settings and memory ----------
@@ -559,28 +640,44 @@ pub fn chat_settings_set(
     crate::prompts::set_chat_settings(&s.db, &ns, settings)
 }
 
+/// Memories for the Memory page (#129): all of them, narrowed by scope, agent or a search.
 #[tauri::command]
-pub fn memory_list(s: State<'_, AppState>, ns: String) -> Result<Vec<crate::prompts::Memory>> {
+pub fn memory_list(
+    s: State<'_, AppState>,
+    ns: String,
+    scope: Option<String>,
+    agent: Option<String>,
+    query: Option<String>,
+) -> Result<Vec<crate::memory::Memory>> {
     ensure_ns(&s, &ns)?;
-    crate::prompts::memories(&s.db, &ns)
+    use crate::memory::Viewer;
+    let found = match query.as_deref().map(str::trim).filter(|q| !q.is_empty()) {
+        Some(q) => crate::memory::recall(&s.db, &ns, Viewer::User, q, 50)?,
+        None => crate::memory::list(&s.db, &ns, Viewer::User, None, None)?,
+    };
+    Ok(found
+        .into_iter()
+        .filter(|m| scope.as_deref().is_none_or(|sc| m.scope == sc) && agent.as_deref().is_none_or(|a| m.agent_id.as_deref() == Some(a)))
+        .collect())
+}
+
+/// A memory you add, shared by every agent in the namespace.
+#[tauri::command]
+pub fn memory_add(s: State<'_, AppState>, ns: String, text: String, about: Option<String>) -> Result<crate::memory::Memory> {
+    ensure_ns(&s, &ns)?;
+    Ok(crate::memory::remember(&s.db, &ns, None, &text, about.as_deref(), false)?.memory)
 }
 
 #[tauri::command]
-pub fn memory_add(s: State<'_, AppState>, ns: String, text: String) -> Result<crate::prompts::Memory> {
+pub fn memory_edit(s: State<'_, AppState>, ns: String, id: String, text: String, about: Option<String>) -> Result<crate::memory::Memory> {
     ensure_ns(&s, &ns)?;
-    crate::prompts::remember(&s.db, &ns, &text, "you")
-}
-
-#[tauri::command]
-pub fn memory_edit(s: State<'_, AppState>, ns: String, id: String, text: String) -> Result<()> {
-    ensure_ns(&s, &ns)?;
-    crate::prompts::edit_memory(&s.db, &ns, &id, &text)
+    crate::memory::edit(&s.db, &ns, crate::memory::Viewer::User, &id, &text, about.as_deref(), "user")
 }
 
 #[tauri::command]
 pub fn memory_delete(s: State<'_, AppState>, ns: String, id: String) -> Result<()> {
     ensure_ns(&s, &ns)?;
-    crate::prompts::forget(&s.db, &ns, &id, "user")
+    crate::memory::forget(&s.db, &ns, crate::memory::Viewer::User, &id, "user")
 }
 
 #[tauri::command]
@@ -672,6 +769,67 @@ pub fn port_forward_close(s: State<'_, AppState>, ns: String, id: String, port: 
     Ok(s.forwards.close(&id, port))
 }
 
+// kalypso's plans (#89), shown in the Ask chat.
+
+/// kalypso's plans made between `since` and `until` (UTC "YYYY-MM-DD HH:MM:SS"; "" for open ends).
+#[tauri::command]
+pub fn plan_list(s: State<'_, AppState>, ns: String, since: String, until: String) -> Result<Vec<crate::task::Plan>> {
+    ensure_ns(&s, &ns)?;
+    let mut plans = crate::task::plans_since(&s.db, &ns, if since.is_empty() { "0000" } else { &since })?;
+    if !until.is_empty() {
+        plans.retain(|p| p.created_at < until);
+    }
+    Ok(plans)
+}
+
+/// What the agent did for one task: its brief, tool calls, what it said and how it ended.
+#[tauri::command]
+pub fn task_activity(s: State<'_, AppState>, ns: String, id: String) -> Result<Vec<crate::agent::AgentEvent>> {
+    ensure_ns(&s, &ns)?;
+    crate::task::activity(&s.db, &ns, &id, 200)
+}
+
+#[tauri::command]
+pub async fn task_retry(s: State<'_, AppState>, ns: String, id: String) -> Result<crate::task::Task> {
+    ensure_ns(&s, &ns)?;
+    let t = crate::task::retry(&s.db, &ns, &id, "you")?;
+    s.db.audit(Some(&ns), "user", "task.retry", &t.title)?;
+    after_task_change(&s, &t).await;
+    crate::task::get(&s.db, &ns, &id)
+}
+
+#[tauri::command]
+pub async fn task_cancel(s: State<'_, AppState>, ns: String, id: String) -> Result<crate::task::Task> {
+    ensure_ns(&s, &ns)?;
+    let before = crate::task::get(&s.db, &ns, &id)?;
+    let t = crate::task::cancel(&s.db, &ns, &id, "you")?;
+    if before.status == "running" {
+        let _ = s.agents.stop(&ns, &t.agent_id, "task cancelled by you").await;
+    }
+    s.db.audit(Some(&ns), "user", "task.cancel", &t.title)?;
+    s.board.changed(&ns);
+    s.board.pump_waiting(&ns).await;
+    Ok(t)
+}
+
+/// Pass new instructions on to a plan's steps (#90). Returns how many running and waiting steps got them.
+#[tauri::command]
+pub async fn plan_steer(s: State<'_, AppState>, ns: String, id: String, text: String) -> Result<(u32, u32)> {
+    ensure_ns(&s, &ns)?;
+    let reached = s.board.steer(&ns, &id, &text, "you").await?;
+    s.db.audit(Some(&ns), "user", "plan.steer", &id)?;
+    Ok(reached)
+}
+
+/// Stop a whole plan: cancel every step that hasn't finished (#90).
+#[tauri::command]
+pub async fn plan_stop(s: State<'_, AppState>, ns: String, id: String) -> Result<u32> {
+    ensure_ns(&s, &ns)?;
+    let n = s.board.stop_plan(&ns, &id, "you").await?;
+    s.db.audit(Some(&ns), "user", "plan.stop", &id)?;
+    Ok(n)
+}
+
 // The Board (#20). Every change wakes the agent the task belongs to, so queued work starts.
 
 #[tauri::command]
@@ -688,9 +846,7 @@ async fn after_task_change(s: &AppState, t: &crate::task::Task) {
 #[tauri::command]
 pub async fn task_create(s: State<'_, AppState>, ns: String, task: crate::task::NewTask) -> Result<crate::task::Task> {
     ensure_ns(&s, &ns)?;
-    let t = crate::task::create(&s.db, &ns, task)?;
-    after_task_change(&s, &t).await;
-    crate::task::get(&s.db, &ns, &t.id)
+    crate::ops::task_create(&s.db, &s.board, &ns, task).await
 }
 
 #[tauri::command]
@@ -704,9 +860,7 @@ pub async fn task_update(s: State<'_, AppState>, ns: String, id: String, patch: 
 #[tauri::command]
 pub async fn task_move(s: State<'_, AppState>, ns: String, id: String, status: String) -> Result<crate::task::Task> {
     ensure_ns(&s, &ns)?;
-    let t = crate::task::move_to(&s.db, &ns, &id, &status)?;
-    after_task_change(&s, &t).await;
-    crate::task::get(&s.db, &ns, &id)
+    crate::ops::task_move(&s.db, &s.board, &ns, &id, &status).await
 }
 
 /// Approve a task in review, or send it back with notes.
@@ -842,4 +996,145 @@ pub fn prompt_assign(s: State<'_, AppState>, ns: String, id: String, agent_id: S
 pub async fn agent_new_conversation(s: State<'_, AppState>, ns: String, id: String) -> Result<AgentRecord> {
     ensure_ns(&s, &ns)?;
     agent::new_conversation(&s.db, &s.rt, &s.agents, &ns, &id).await
+}
+
+/// The agent's current session (#128): how long it is, and how full the model's context was.
+#[tauri::command]
+pub fn agent_session(s: State<'_, AppState>, ns: String, id: String) -> Result<Option<agent::session::AgentSession>> {
+    ensure_ns(&s, &ns)?;
+    agent::session::info(&s.db, &ns, &id)
+}
+
+/// Start an agent on a new session that carries on from another agent's conversation.
+#[tauri::command]
+pub async fn agent_continue_from(s: State<'_, AppState>, ns: String, id: String, from: String) -> Result<AgentRecord> {
+    ensure_ns(&s, &ns)?;
+    agent::continue_from(&s.db, &s.rt, &s.agents, &ns, &id, &from).await
+}
+
+// ---------- kalypso's changes (#146) ----------
+
+/// What kalypso changed with `kx` since `since` (UTC; "" for all), oldest first.
+#[tauri::command]
+pub fn kx_changes(s: State<'_, AppState>, ns: String, since: String) -> Result<Vec<crate::kx_changes::KxChange>> {
+    ensure_ns(&s, &ns)?;
+    crate::kx_changes::list(&s.db, &ns, &since)
+}
+
+/// Undo one of kalypso's changes, as the user.
+#[tauri::command]
+pub async fn kx_undo(s: State<'_, AppState>, ns: String, id: String) -> Result<crate::kx_changes::KxChange> {
+    ensure_ns(&s, &ns)?;
+    let cx = crate::kx_changes::Ctx { db: &s.db, vault: &s.vault, rt: &s.rt, sup: &s.agents, board: &s.board };
+    crate::kx_changes::undo(&cx, &ns, &id).await
+}
+
+// ---------- Monitoring (#21) ----------
+
+/// `keys` over the last `minutes` minutes, in `points` buckets; the live minute follows on `metrics://tick`.
+#[tauri::command]
+pub fn metrics_query(
+    s: State<'_, AppState>,
+    ns: String,
+    keys: Vec<String>,
+    minutes: i64,
+    points: usize,
+) -> Result<crate::metrics::MetricsRange> {
+    ensure_ns(&s, &ns)?;
+    crate::metrics::query(&s.db, &ns, &keys, minutes, points)
+}
+
+// ---------- Tool output cleanup (#131) ----------
+
+/// The namespace's cleanup rules (which are off) and the tokens each saved over `days` days.
+#[tauri::command]
+pub fn cleanup_report(s: State<'_, AppState>, ns: String, days: u32) -> Result<crate::gateway::cleanup::CleanupReport> {
+    ensure_ns(&s, &ns)?;
+    crate::gateway::cleanup::report(&s.db, &ns, days.clamp(1, 90))
+}
+
+/// Turn cleanup rules off (or back on) for a namespace.
+#[tauri::command]
+pub fn cleanup_set(s: State<'_, AppState>, ns: String, off: Vec<String>) -> Result<()> {
+    ensure_ns(&s, &ns)?;
+    crate::gateway::cleanup::set_settings(&s.db, &ns, &crate::gateway::cleanup::CleanupSettings { off })?;
+    s.db.audit(Some(&ns), "user", "cleanup.set", "tool output cleanup rules")
+}
+
+// ---------- Links (#23) ----------
+
+#[tauri::command]
+pub fn connection_list(s: State<'_, AppState>, ns: String) -> Result<Vec<crate::links::Link>> {
+    ensure_ns(&s, &ns)?;
+    crate::links::list(&s.db, &ns)
+}
+
+/// A new link, checked once right away.
+#[tauri::command]
+pub async fn connection_create(s: State<'_, AppState>, ns: String, link: crate::links::NewLink) -> Result<crate::links::Link> {
+    ensure_ns(&s, &ns)?;
+    let l = crate::links::create(&s.db, &ns, link)?;
+    let c = crate::links::check(&s.db, &l).await;
+    crate::links::record(&s.db, &l, &c)?;
+    crate::links::get(&s.db, &ns, &l.id)
+}
+
+/// Check a link now: reachability and round-trip time.
+#[tauri::command]
+pub async fn connection_test(s: State<'_, AppState>, ns: String, id: String) -> Result<crate::links::Link> {
+    ensure_ns(&s, &ns)?;
+    let l = crate::links::get(&s.db, &ns, &id)?;
+    let c = crate::links::check(&s.db, &l).await;
+    crate::links::record(&s.db, &l, &c)?;
+    crate::links::get(&s.db, &ns, &id)
+}
+
+#[tauri::command]
+pub fn connection_delete(s: State<'_, AppState>, ns: String, id: String) -> Result<()> {
+    ensure_ns(&s, &ns)?;
+    crate::links::delete(&s.db, &ns, &id)
+}
+
+// ---------- Changes (#29) ----------
+
+/// Followed repositories, the last `days` days of commits, pull requests and a year of contributions.
+#[tauri::command]
+pub fn changes_overview(s: State<'_, AppState>, ns: String, days: u32) -> Result<crate::changes::Changes> {
+    ensure_ns(&s, &ns)?;
+    crate::changes::overview(&s.db, &ns, days.clamp(1, 365))
+}
+
+/// Follow a repository with one of the namespace's GitHub accounts, and read it now.
+#[tauri::command]
+pub async fn changes_follow(s: State<'_, AppState>, ns: String, repo: String, account_id: String) -> Result<crate::changes::Changes> {
+    ensure_ns(&s, &ns)?;
+    crate::changes::follow(&s.db, &ns, &repo, &account_id)?;
+    crate::changes::sync_ns(&s.db, &s.vault, &s.github, &ns).await;
+    crate::changes::overview(&s.db, &ns, 14)
+}
+
+#[tauri::command]
+pub fn changes_unfollow(s: State<'_, AppState>, ns: String, repo: String) -> Result<()> {
+    ensure_ns(&s, &ns)?;
+    crate::changes::unfollow(&s.db, &ns, &repo)
+}
+
+/// Read every followed repository from GitHub now.
+#[tauri::command]
+pub async fn changes_sync(s: State<'_, AppState>, ns: String) -> Result<crate::changes::Changes> {
+    ensure_ns(&s, &ns)?;
+    crate::changes::sync_ns(&s.db, &s.vault, &s.github, &ns).await;
+    crate::changes::overview(&s.db, &ns, 14)
+}
+
+/// A commit's files and diffs, fetched when it is opened.
+#[tauri::command]
+pub async fn changes_commit_files(
+    s: State<'_, AppState>,
+    ns: String,
+    repo: String,
+    sha: String,
+) -> Result<Vec<crate::changes::ChangedFile>> {
+    ensure_ns(&s, &ns)?;
+    crate::changes::commit_files(&s.db, &s.vault, &s.github, &ns, &repo, &sha).await
 }

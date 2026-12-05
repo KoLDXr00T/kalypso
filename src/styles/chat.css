@@ -257,3 +257,35 @@
 .chat-top-who { min-width: 0; max-width: calc(50% - 160px); overflow: hidden; }
 .chat-top-who .chat-head-sub { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .chat-top .chat-model { max-width: calc(50% - 60px); overflow: hidden; }
+
+/* A reply as it is written: a thin caret after the last words. */
+.cv-live > :last-child::after { content: ""; display: inline-block; width: 2px; height: 1em; margin-left: 2px; vertical-align: -2px; background: var(--accent-hi); animation: cv-caret 1s steps(2, start) infinite; }
+.cv-live > .md-pre:last-child::after, .cv-live > ul:last-child::after, .cv-live > ol:last-child::after { display: none; }
+@keyframes cv-caret { to { visibility: hidden; } }
+@media (prefers-reduced-motion: reduce) { .cv-live > :last-child::after { animation: none; } }
+.reduce-motion .cv-live > :last-child::after { animation: none; }
+
+/* Files that went with a sent message, as chips under its words. */
+.cv-sent-files { display: flex; flex-wrap: wrap; gap: 6px; white-space: normal; }
+.cv-said + .cv-sent-files { margin-top: 8px; }
+.cv-file.sent { height: 32px; max-width: 220px; padding: 3px 10px 3px 3px; border-radius: 10px; background: var(--page-bg); animation: none; }
+.cv-file.sent .cv-file-kind { width: 26px; height: 26px; border-radius: 7px; font-size: 8.5px; }
+
+/* Chats: search, and rename / archive / delete on hover (#88) */
+.chat-search { display: flex; align-items: center; gap: 6px; margin: 0 4px 6px; padding: 5px 8px; border: 1px solid var(--line); border-radius: 7px; color: var(--text-3); }
+.chat-search:focus-within { border-color: var(--accent-hi); }
+.chat-search input { flex: 1; min-width: 0; background: none; border: 0; outline: 0; color: var(--text); font: inherit; font-size: 12.5px; }
+.chat-item-open { display: flex; align-items: center; gap: 8px; flex: 1; min-width: 0; background: none; border: 0; padding: 0; color: inherit; font: inherit; text-align: left; cursor: pointer; }
+.chat-item-acts { display: none; gap: 2px; margin-left: auto; }
+.chat-item:hover .chat-item-acts, .chat-item:focus-within .chat-item-acts { display: inline-flex; }
+.chat-rename { flex: 1; min-width: 0; background: none; border: 0; outline: 0; color: var(--text); font: inherit; }
+
+/* Context chips and the @ picker (#88) */
+.cv-ctx .cv-file-kind svg { color: var(--text-2); }
+.cv-ctx-wrap { position: relative; display: inline-flex; }
+.cv-ctx-menu { position: absolute; bottom: calc(100% + 8px); left: 0; z-index: 20; width: 280px; max-height: 320px; overflow-y: auto; padding: 6px; border: 1px solid var(--border-strong); border-radius: 10px; background: var(--card); box-shadow: 0 8px 24px rgba(0, 0, 0, 0.18); }
+.cv-ctx-head { padding: 6px 8px 4px; color: var(--text-3); font-size: 11.5px; font-weight: 500; }
+.cv-ctx-none { margin: 0 8px 6px; }
+.cv-ctx-item { display: flex; align-items: center; gap: 8px; width: 100%; padding: 6px 8px; border: 0; border-radius: 7px; background: none; color: var(--text-2); font: inherit; font-size: 12.5px; text-align: left; cursor: pointer; }
+.cv-ctx-item:hover, .cv-ctx-item:focus-visible { background: var(--card-2); color: var(--text); outline: 0; }
+.secret-request { display: flex; flex-direction: column; gap: 10px; }

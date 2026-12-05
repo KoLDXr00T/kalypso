@@ -15,7 +15,7 @@ use ts_rs::TS;
 #[cfg(test)]
 pub(crate) use oci::container_name;
 pub use oci::network_name;
-pub use provider::{ExecStream, ProviderInfo, SandboxProvider};
+pub use provider::{ExecStream, ProviderInfo, SandboxProvider, SandboxStats};
 
 use crate::error::{KalypsoError, Result};
 use crate::store::Db;
@@ -339,6 +339,11 @@ pub async fn refresh(db: &Db, rt: &Runtime, ns: &str, id: &str) -> Result<Sandbo
     get(db, ns, id)
 }
 
+/// What a running sandbox uses right now (#21), or `None` when its provider can't tell.
+pub async fn stats(rt: &Runtime, rec: &SandboxRecord) -> Result<Option<SandboxStats>> {
+    provider_for(rt, rec)?.stats(&rec.ns, &rec.id).await
+}
+
 /// Where files you attach in a chat land in a sandbox.
 pub const ATTACHMENTS_DIR: &str = "/work/attachments";
 /// The largest file you can attach.
@@ -445,7 +450,7 @@ pub fn apply_event(db: &Db, ev: &SandboxStatusEvent) -> Result<bool> {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use bollard::container::{InspectContainerOptions, StartContainerOptions};
 
@@ -462,9 +467,14 @@ mod tests {
 
     /// A provider that keeps sandboxes in memory: proves a new backend plugs in
     /// through the trait alone, with no changes to records, IPC or namespaces.
+    ///
+    /// `exec` answers with the next of `exits` (exit code, output), or `(0, "")` when none
+    /// are left, and records each command in `execs`.
     #[derive(Default)]
-    struct FakeProvider {
+    pub(crate) struct FakeProvider {
         boxes: std::sync::Mutex<std::collections::HashMap<String, &'static str>>,
+        pub(crate) exits: std::sync::Mutex<std::collections::VecDeque<(i64, String)>>,
+        pub(crate) execs: std::sync::Mutex<Vec<Vec<String>>>,
     }
 
     #[async_trait::async_trait]
@@ -514,8 +524,9 @@ mod tests {
         async fn status(&self, _: &str, id: &str) -> Result<&'static str> {
             self.boxes.lock().unwrap().get(id).copied().ok_or_else(|| KalypsoError::NotFound(id.into()))
         }
-        async fn exec(&self, _: &str, _: &str, _: &[&str], _: bool) -> Result<(i64, String)> {
-            Ok((0, String::new()))
+        async fn exec(&self, _: &str, _: &str, cmd: &[&str], _: bool) -> Result<(i64, String)> {
+            self.execs.lock().unwrap().push(cmd.iter().map(|s| s.to_string()).collect());
+            Ok(self.exits.lock().unwrap().pop_front().unwrap_or((0, String::new())))
         }
         async fn exec_with_stdin(&self, _: &str, _: &str, _: &[&str], _: &[u8]) -> Result<i64> {
             Ok(0)

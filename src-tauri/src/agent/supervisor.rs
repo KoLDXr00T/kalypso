@@ -36,6 +36,21 @@ pub struct AgentUpdate {
     pub event: Option<AgentEvent>,
 }
 
+/// Part of a reply still being written (a few tokens), sent to the UI as it arrives and never
+/// stored: the full text is stored as a `text` event once it's complete. `after` is the id of
+/// the last stored event of the run when it was written, so a view can drop pieces that
+/// arrive after the full text, and start afresh when a new piece of text begins.
+#[derive(Debug, Clone, Serialize, TS)]
+#[ts(export)]
+pub struct AgentDelta {
+    pub ns: String,
+    pub agent_id: String,
+    pub run_id: String,
+    #[ts(type = "number")]
+    pub after: i64,
+    pub text: String,
+}
+
 /// A running (or restarting) agent.
 struct Live {
     ns: String,
@@ -57,6 +72,9 @@ pub struct Supervisor {
     rt: Runtime,
     live: Mutex<HashMap<String, Arc<Live>>>,
     updates: tokio::sync::broadcast::Sender<AgentUpdate>,
+    /// Kept apart from `updates`, so a burst of tokens can never push a stored event out of a
+    /// slow listener's queue.
+    deltas: tokio::sync::broadcast::Sender<AgentDelta>,
     backoff: Duration,
 }
 
@@ -67,11 +85,29 @@ impl Supervisor {
 
     /// `backoff` is the first restart delay; it doubles each time, up to 30 seconds.
     pub fn with_backoff(db: Arc<Db>, vault: Arc<Vault>, rt: Runtime, backoff: Duration) -> Arc<Self> {
-        Arc::new(Self { db, vault, rt, live: Mutex::default(), updates: tokio::sync::broadcast::channel(512).0, backoff })
+        Arc::new(Self {
+            db,
+            vault,
+            rt,
+            live: Mutex::default(),
+            updates: tokio::sync::broadcast::channel(512).0,
+            deltas: tokio::sync::broadcast::channel(256).0,
+            backoff,
+        })
     }
 
     pub fn subscribe(&self) -> tokio::sync::broadcast::Receiver<AgentUpdate> {
         self.updates.subscribe()
+    }
+
+    /// The sandbox engines its agents run on; the Board runs task checks there too.
+    pub fn runtime(&self) -> &Runtime {
+        &self.rt
+    }
+
+    /// Replies as they are written (see [`AgentDelta`]).
+    pub fn subscribe_deltas(&self) -> tokio::sync::broadcast::Receiver<AgentDelta> {
+        self.deltas.subscribe()
     }
 
     pub fn is_live(&self, agent_id: &str) -> bool {
@@ -183,9 +219,20 @@ impl Supervisor {
                 tracing::warn!(agent = %agent.name, error = %e, "could not read the agent's skills");
                 "[]".into()
             });
-            let ctx = AgentCtx { agent: &agent, sandbox_id: &live.sandbox_id, provider: live.provider.clone(), extra, mcp, skills };
+            // Whether its first task was already delivered in this conversation, read at each
+            // (re)start: a resumed conversation must not get it twice (#160).
+            let mut agent_now = agent.clone();
+            agent_now.task_sent = super::get(&self.db, &agent.ns, &agent.id).map(|a| a.task_sent).unwrap_or(agent.task_sent);
+            let ctx = AgentCtx { agent: &agent_now, sandbox_id: &live.sandbox_id, provider: live.provider.clone(), extra, mcp, skills };
             let run = match rt.start(&ctx).await {
-                Ok(r) => r,
+                Ok(r) => {
+                    if agent.runtime != "command" && !agent.command.is_empty() && !agent_now.task_sent {
+                        if let Err(e) = super::set_task_sent(&self.db, &agent.id, true) {
+                            tracing::warn!(agent = %agent.name, error = %e, "could not record that the first task was delivered");
+                        }
+                    }
+                    r
+                }
                 Err(e) => {
                     self.status(&agent, "failed", &format!("could not start: {e}"));
                     break;
@@ -203,12 +250,18 @@ impl Supervisor {
             *live.input.lock().await = Some(run.input);
             live.turns.store(0, Ordering::SeqCst);
             let note = if attempt == 1 { "started".to_string() } else { format!("restarted (attempt {attempt})") };
-            self.event(&agent, &run_id, "status", &note);
+            let mut last = self.event(&agent, &run_id, "status", &note).unwrap_or(0);
             self.status(&agent, "running", if attempt == 1 { "" } else { "restarted after a crash" });
 
             let mut events = run.events;
             while let Some(ev) = events.next().await {
-                self.event(&agent, &run_id, ev.kind, &ev.text);
+                if ev.kind == "delta" {
+                    let d =
+                        AgentDelta { ns: agent.ns.clone(), agent_id: agent.id.clone(), run_id: run_id.clone(), after: last, text: ev.text };
+                    let _ = self.deltas.send(d);
+                    continue;
+                }
+                last = self.event(&agent, &run_id, ev.kind, &ev.text).unwrap_or(last);
                 // A finished task leaves the agent running, waiting for the next message.
                 if ev.kind == "result" {
                     self.status(&agent, "running", &format!("{}; waiting for a message", ev.text));
@@ -380,8 +433,38 @@ impl Supervisor {
         Ok((run_id, event))
     }
 
-    /// The gateway refused a request for budget: pause every running agent in that key's sandbox.
-    pub async fn on_budget_block(&self, ns: &str, key_id: &str, reason: &str) {
+    /// The gateway refused a request for budget: pause every running agent in that key's sandbox,
+    /// or, for a namespace-wide limit, every running agent in the namespace (#160), so none keeps
+    /// running tools while the others wait.
+    /// Pause the running agents in the sandbox behind a gateway key, saying why (a stuck loop, #131).
+    pub async fn pause_key(&self, ns: &str, key_id: &str, reason: &str) {
+        let sandbox: Option<String> = self
+            .db
+            .with(|c| Ok(c.query_row("SELECT sandbox_id FROM gateway_keys WHERE id = ?1", [key_id], |r| r.get(0)).optional()?))
+            .ok()
+            .flatten()
+            .flatten();
+        let Some(sandbox) = sandbox else { return };
+        for a in super::in_sandbox(&self.db, &sandbox).unwrap_or_default() {
+            if a.ns == ns && a.status == "running" && self.is_live(&a.id) {
+                if let Err(e) = self.pause(ns, &a.id, reason).await {
+                    tracing::warn!(error = %e, agent = %a.name, "could not pause a stuck agent");
+                }
+            }
+        }
+    }
+
+    pub async fn on_budget_block(&self, ns: &str, key_id: &str, reason: &str, namespace: bool) {
+        if namespace {
+            for a in super::list(&self.db, ns).unwrap_or_default() {
+                if a.status == "running" && self.is_live(&a.id) {
+                    if let Err(e) = self.pause(ns, &a.id, &format!("budget: {reason}")).await {
+                        tracing::warn!(error = %e, agent = %a.name, "could not pause an agent over budget");
+                    }
+                }
+            }
+            return;
+        }
         let sandbox: Option<String> = self
             .db
             .with(|c| Ok(c.query_row("SELECT sandbox_id FROM gateway_keys WHERE id = ?1", [key_id], |r| r.get(0)).optional()?))
@@ -571,7 +654,7 @@ mod tests {
         e.sup.start(&e.ns, &a.id).await.unwrap();
         e.until(&a.id, "running", "").await;
         let key = crate::gateway::mint(&e.db, &e.ns, Some(&e.sb), "agents").unwrap().key.id;
-        e.sup.on_budget_block(&e.ns, &key, "daily cap reached").await;
+        e.sup.on_budget_block(&e.ns, &key, "daily cap reached", false).await;
         let paused = e.until(&a.id, "paused", "budget: daily cap reached").await;
         assert_eq!(paused.status, "paused");
         e.sup.stop(&e.ns, &a.id, "done").await.unwrap();

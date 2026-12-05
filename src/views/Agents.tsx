@@ -1,5 +1,5 @@
 import { useEffect, useState, type ReactNode } from "react";
-import { ArrowLeft, Bot, ChevronRight, MessageSquarePlus, Pause, Pencil, Play, Plus, Square, Trash2 } from "lucide-react";
+import { ArrowLeft, Bot, ChevronRight, GitBranchPlus, MessageSquarePlus, Pause, Pencil, Play, Plus, Square, Trash2 } from "lucide-react";
 import { api, errorMessage, isLive, syncNamespace, toAgent } from "../backend";
 import { uid, useNamespaced, useStore, useToast, useCompose, useFocus } from "../store";
 import { Composer, Conversation, fileToBase64, useAgentConversation, useAgentGate, useOrbState } from "../components/Conversation";
@@ -281,9 +281,14 @@ function NewAgent({ onClose }: { onClose: () => void }) {
 function LiveAgentDetail({ agent: a, onBack }: { agent: Agent; onBack: () => void }) {
   const { state, dispatch } = useStore();
   const toast = useToast();
-  const { sandboxes } = useNamespaced();
+  const { sandboxes, agents } = useNamespaced();
   const sb = sandboxes.find((s) => s.id === a.sandboxId);
   const [busy, setBusy] = useState(false);
+  const [handOff, setHandOff] = useState(false);
+  // The conversation KALYPSO keeps for it (#128): how long, and how full the model's context was.
+  const [session, setSession] = useState<Awaited<ReturnType<typeof api.agentSession>>>(null);
+  useEffect(() => { api.agentSession(state.ns, a.id).then(setSession).catch(() => setSession(null)); }, [state.ns, a.id, a.status]);
+  const fill = session && session.context_window > 0 ? Math.round((100 * session.context_tokens) / session.context_window) : null;
   const [editing, setEditing] = useState(false);
   const convo = useAgentConversation(state.ns, a);
   const gate = useAgentGate(a, () => syncNamespace(state.ns, dispatch));
@@ -302,7 +307,7 @@ function LiveAgentDetail({ agent: a, onBack }: { agent: Agent; onBack: () => voi
 
   const active = ["running", "starting", "restarting", "paused"].includes(a.status);
   const bad = a.status === "failed";
-  const runner = a.runtime === "claude-sdk" || a.runtime === "openai-compat";
+  const runner = a.runtime === "claude-sdk" || a.runtime === "claude-code" || a.runtime === "openai-compat";
 
   return (
     <AgentPage
@@ -316,6 +321,18 @@ function LiveAgentDetail({ agent: a, onBack }: { agent: Agent; onBack: () => voi
         <>
           <button className="btn" onClick={() => setEditing(true)}><Pencil size={13} /> Edit</button>
           <button className="btn" disabled={busy} title="Clear its history: the next message starts a fresh conversation. Earlier runs stay readable." onClick={() => act(`New conversation with ${a.name}. It starts again with your next message.`, () => api.agentNewConversation(state.ns, a.id))}><MessageSquarePlus size={13} /> New conversation</button>
+          {agents.some((x) => x.id !== a.id && !x.master) && (
+            <button className="btn" disabled={busy} title="Start a new conversation that carries on from another agent's, whatever model either uses" onClick={() => setHandOff(true)}><GitBranchPlus size={13} /> Continue from…</button>
+          )}
+          {session && session.messages > 0 && (
+            <span className="faint small" title={`${session.messages} messages kept by KALYPSO${session.checkpoints ? `, ${session.checkpoints} summarised` : ""}. They survive the sandbox and a change of model.`}>
+              {fill !== null ? `Context ${fill}% full` : `${session.messages} messages`}
+            </span>
+          )}
+          {handOff && (
+            <ContinueFrom agent={a} others={agents.filter((x) => x.id !== a.id && !x.master)} onClose={() => setHandOff(false)}
+              onPick={(from) => { setHandOff(false); act(`${a.name} carries on from ${from.name}'s conversation with your next message.`, () => api.agentContinueFrom(state.ns, a.id, from.id)); }} />
+          )}
           {a.status === "running" && <button className="btn" disabled={busy} onClick={() => act(`${a.name} paused`, () => api.agentPause(state.ns, a.id))}><Pause size={13} /> Pause</button>}
           {a.status === "paused" && <button className="btn" disabled={busy} onClick={() => act(`${a.name} resumed`, () => api.agentResume(state.ns, a.id))}><Play size={13} /> Resume</button>}
           {active ? (
@@ -359,7 +376,7 @@ function LiveAgentDetail({ agent: a, onBack }: { agent: Agent; onBack: () => voi
           <Facts
             items={[
               ["Model", <span className="mono" title={a.model}>{a.model || a.runtime}</span>],
-              ["Runtime", a.runtime === "claude-sdk" ? "Claude Agent SDK" : a.runtime === "openai-compat" ? "Any model (OpenAI-compatible)" : a.runtime ?? ""],
+              ["Runtime", a.runtime === "claude-sdk" ? "Claude Agent SDK" : a.runtime === "claude-code" ? "Claude Code" : a.runtime === "openai-compat" ? "Any model (OpenAI-compatible)" : a.runtime ?? ""],
               ...(runner ? [["Effort", a.effort ? a.effort : "Model default"] as [string, ReactNode]] : []),
               ["Sandbox", sb ? sb.name : <span className="faint">None assigned</span>],
               ["If it stops", a.restart === "never" ? "Leave it stopped" : a.restart === "always" ? `Restart, up to ${a.maxRestarts}x` : `Restart after crashes, up to ${a.maxRestarts}x`],
@@ -385,7 +402,7 @@ function EditAgent({ agent: a, onClose }: { agent: Agent; onClose: () => void })
   const toast = useToast();
   const { sandboxes } = useNamespaced();
   const { errors, check, clear } = useErrors();
-  const runner = a.runtime === "claude-sdk" || a.runtime === "openai-compat";
+  const runner = a.runtime === "claude-sdk" || a.runtime === "claude-code" || a.runtime === "openai-compat";
   const [name, setName] = useState(a.name);
   const [role, setRole] = useState(a.role ?? "");
   const [model, setModel] = useState(a.model ?? "");
@@ -530,7 +547,7 @@ const RUNTIMES = [
   { id: "claude-sdk", label: "Claude Agent SDK", hint: "Claude works in the sandbox with its tools. KALYPSO checks every tool call against your policies.", ready: true },
   { id: "openai-compat", label: "Any model (OpenAI-compatible)", hint: "OpenAI, OpenRouter, Ollama, vLLM, LM Studio… through the gateway, with the same tools and policy checks.", ready: true },
   { id: "command", label: "Command", hint: "Any program run in the sandbox. Messages go to its input; what it prints is the transcript.", ready: true },
-  { id: "claude-code", label: "Claude Code", hint: "Coming with #15.", ready: false },
+  { id: "claude-code", label: "Claude Code", hint: "Claude Code itself, headless, in the sandbox: its own tools and settings, with every tool call checked against your policies.", ready: true },
 ];
 /** Reasoning effort: how hard the model thinks. Reasoning is billed as output, the most expensive kind. */
 const EFFORTS = [
@@ -564,7 +581,8 @@ function NewLiveAgent({ onClose }: { onClose: () => void }) {
   const [maxTurns, setMaxTurns] = useState("0");
   const [effort, setEffort] = useState("");
   const [repo, setRepo] = useState<RepoChoice>(null);
-  const sdk = runtime === "claude-sdk";
+  // Both Claude runtimes take a Claude model.
+  const sdk = runtime === "claude-sdk" || runtime === "claude-code";
   // Any OpenAI-compatible model: a gateway provider route and the model name there.
   const anyModel = runtime === "openai-compat";
   const runner = sdk || anyModel;
@@ -746,5 +764,21 @@ function RepoSection({ agent: a }: { agent: Agent }) {
         </div>
       )}
     </Section>
+  );
+}
+
+/** Hand-off (#128): pick the agent whose conversation this one carries on from. */
+function ContinueFrom({ agent, others, onClose, onPick }: { agent: Agent; others: Agent[]; onClose: () => void; onPick: (from: Agent) => void }) {
+  const [from, setFrom] = useState(others[0]?.id ?? "");
+  const pick = others.find((o) => o.id === from);
+  return (
+    <Modal title={`Continue ${agent.name} from another agent`} subtitle={`${agent.name} stops and starts a new conversation from the other agent's latest summary and what followed it. Its own earlier conversation stays stored.`} onClose={onClose}>
+      <Field label="Carry on from">
+        <select className="input" value={from} onChange={(e) => setFrom(e.target.value)}>
+          {others.map((o) => <option key={o.id} value={o.id}>{o.name}{o.role ? ` · ${o.role}` : ""}</option>)}
+        </select>
+      </Field>
+      <ModalActions onCancel={onClose} onConfirm={() => pick && onPick(pick)} confirm="Continue from it" />
+    </Modal>
   );
 }

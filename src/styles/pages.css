@@ -60,3 +60,25 @@
 .grant-item { display: grid; grid-template-columns: auto auto minmax(0, 1fr); align-items: center; gap: 8px; padding: 5px 6px; border-radius: 6px; cursor: pointer; font-size: 13px; }
 .grant-item:hover { background: var(--card); }
 .grant-item input { accent-color: var(--accent); }
+
+/* Settings, Data (#130): size and backups. */
+.data-summary { display: flex; align-items: center; gap: 16px; }
+.data-summary > div { flex: 1; min-width: 0; display: grid; gap: 2px; }
+.data-size { font-size: 26px; font-weight: 600; letter-spacing: -0.02em; color: var(--text); }
+.data-pending { display: flex; align-items: center; gap: 12px; border-color: var(--accent-hi); }
+.data-backups { padding: 4px 16px; }
+.data-backup { display: flex; align-items: center; gap: 12px; padding: 10px 0; border-bottom: 1px solid var(--line); }
+.data-backup:last-child { border-bottom: 0; }
+
+/* Settings, Appearance: ready-made themes, each tile drawn in its own colours. */
+.preset-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(150px, 1fr)); gap: 8px; }
+.preset { display: flex; align-items: center; gap: 9px; padding: 11px 12px; border-radius: 10px; border: 1px solid color-mix(in srgb, var(--text) 14%, transparent); cursor: pointer; font: inherit; font-size: 13px; text-align: left; transition: transform 0.15s, border-color 0.15s; }
+.preset:hover { transform: translateY(-1px); border-color: var(--accent-hi); }
+.preset.on { border-color: var(--accent-hi); box-shadow: 0 0 0 1px var(--accent-hi); }
+.preset-dot { width: 12px; height: 12px; border-radius: 50%; flex: none; box-shadow: 0 0 0 1px color-mix(in srgb, currentColor 25%, transparent); }
+.preset-name { font-weight: 500; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+
+/* A search field with its icon inside (Memory, #129) */
+.input-search { position: relative; display: flex; align-items: center; }
+.input-search svg { position: absolute; left: 10px; color: var(--text-3); pointer-events: none; }
+.input-search .input { width: 100%; padding-left: 30px; }

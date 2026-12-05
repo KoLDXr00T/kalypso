@@ -17,9 +17,6 @@ use crate::vault::new_id;
 
 const KINDS: &[&str] = &["instruction", "persona"];
 const MAX_PROMPT: usize = 20_000;
-const MAX_MEMORY: usize = 2_000;
-/// The most memories the master is given; the newest win.
-const MEMORY_IN_PROMPT: usize = 60;
 
 #[derive(Debug, Clone, PartialEq, Serialize, TS)]
 #[ts(export)]
@@ -182,11 +179,23 @@ pub struct ChatSettings {
     pub stop_when_done: bool,
     /// Give the master agent its memory, and let it save new memories.
     pub memory: bool,
+    /// Stopping the master agent, or starting a new chat, also stops its plans and the agents it made.
+    pub stop_crew: bool,
+    /// What the master agent may do to KALYPSO's setup with `kx` (#146): "full", "read" (look,
+    /// never change) or "off". Its crew and plans don't depend on this.
+    pub manage: String,
 }
 
 impl Default for ChatSettings {
     fn default() -> Self {
-        Self { instructions: String::new(), style: "balanced".into(), stop_when_done: true, memory: true }
+        Self {
+            instructions: String::new(),
+            style: "balanced".into(),
+            stop_when_done: true,
+            memory: true,
+            stop_crew: true,
+            manage: "full".into(),
+        }
     }
 }
 
@@ -202,6 +211,9 @@ pub fn set_chat_settings(db: &Db, ns: &str, s: ChatSettings) -> Result<ChatSetti
     if !["balanced", "concise", "detailed"].contains(&s.style.as_str()) {
         return Err(KalypsoError::Invalid(format!("unknown reply style {}", s.style)));
     }
+    if !["full", "read", "off"].contains(&s.manage.as_str()) {
+        return Err(KalypsoError::Invalid(format!("unknown management setting {}", s.manage)));
+    }
     if s.instructions.len() > MAX_PROMPT {
         return Err(KalypsoError::Invalid(format!("instructions are at most {MAX_PROMPT} characters")));
     }
@@ -212,62 +224,7 @@ pub fn set_chat_settings(db: &Db, ns: &str, s: ChatSettings) -> Result<ChatSetti
 
 // ---------- Memory ----------
 
-#[derive(Debug, Clone, PartialEq, Serialize, TS)]
-#[ts(export)]
-pub struct Memory {
-    pub id: String,
-    pub text: String,
-    /// "you", or the agent that saved it.
-    pub source: String,
-    pub created_at: String,
-}
-
-pub fn memories(db: &Db, ns: &str) -> Result<Vec<Memory>> {
-    db.with(|c| {
-        let mut st = c.prepare("SELECT id, text, source, created_at FROM memories WHERE ns = ?1 ORDER BY created_at DESC, rowid DESC")?;
-        let rows = st
-            .query_map([ns], |r| Ok(Memory { id: r.get(0)?, text: r.get(1)?, source: r.get(2)?, created_at: r.get(3)? }))?
-            .collect::<rusqlite::Result<Vec<_>>>()?;
-        Ok(rows)
-    })
-}
-
-pub fn remember(db: &Db, ns: &str, text: &str, source: &str) -> Result<Memory> {
-    let text = text.trim();
-    if text.is_empty() {
-        return Err(KalypsoError::Invalid("the memory is empty".into()));
-    }
-    if text.len() > MAX_MEMORY {
-        return Err(KalypsoError::Invalid(format!("a memory is at most {MAX_MEMORY} characters; keep it to one fact")));
-    }
-    let id = new_id("me");
-    db.with(|c| Ok(c.execute("INSERT INTO memories (id, ns, text, source) VALUES (?1, ?2, ?3, ?4)", (&id, ns, text, source))?))?;
-    db.audit(Some(ns), source, "memory.add", &text.chars().take(60).collect::<String>())?;
-    memories(db, ns)?.into_iter().find(|m| m.id == id).ok_or_else(|| KalypsoError::NotFound(id))
-}
-
-pub fn edit_memory(db: &Db, ns: &str, id: &str, text: &str) -> Result<()> {
-    if text.len() > MAX_MEMORY {
-        return Err(KalypsoError::Invalid(format!("a memory is at most {MAX_MEMORY} characters")));
-    }
-    let text = text.trim();
-    if text.is_empty() || text.len() > MAX_MEMORY {
-        return Err(KalypsoError::Invalid(format!("a memory is 1 to {MAX_MEMORY} characters")));
-    }
-    let n = db.with(|c| Ok(c.execute("UPDATE memories SET text = ?1 WHERE id = ?2 AND ns = ?3", (text, id, ns))?))?;
-    if n == 0 {
-        return Err(KalypsoError::NotFound(format!("memory {id}")));
-    }
-    Ok(())
-}
-
-pub fn forget(db: &Db, ns: &str, id: &str, who: &str) -> Result<()> {
-    let n = db.with(|c| Ok(c.execute("DELETE FROM memories WHERE id = ?1 AND ns = ?2", (id, ns))?))?;
-    if n == 0 {
-        return Err(KalypsoError::NotFound(format!("memory {id}")));
-    }
-    db.audit(Some(ns), who, "memory.delete", id)
-}
+// Memories live in crate::memory (#129).
 
 // ---------- Putting it together ----------
 
@@ -300,23 +257,50 @@ pub fn compose(db: &Db, agent: &crate::agent::AgentRecord) -> Result<String> {
         } else {
             "Leave agents running when their work is done, unless the user asks you to stop them.".to_string()
         });
-        if s.memory {
-            let mem = memories(db, &agent.ns)?;
-            let notes: Vec<String> = mem.iter().take(MEMORY_IN_PROMPT).map(|m| format!("- [{}] {}", m.id, m.text)).collect();
-            let mut block = String::from(
-                "Memory: you manage your own memory; the user doesn't add to it. As you learn something that will still matter in a later chat (the user's preferences, their projects and repositories, decisions made, how they like to work), save it right away as one short fact: kx-agent remember \"...\". When a fact changes, update it: kx-agent update-memory ID \"...\". When one turns out wrong or no longer matters, remove it: kx-agent forget ID. Don't save what only matters to this chat, secrets, or anything you can look up again. Keep the list short and current.",
-            );
-            if !notes.is_empty() {
-                block.push_str("\nWhat you remember:\n");
-                block.push_str(&notes.join("\n"));
-            }
-            parts.push(block);
-        }
+    }
+    if memory_on(db, &agent.ns)? {
+        parts.push(memory_block(db, agent)?);
+    }
+    // Links (#23): the agents this one may message.
+    let others = crate::agent::list(db, &agent.ns)?;
+    let reach: Vec<String> = crate::links::reachable(db, &agent.ns, &agent.id)?
+        .into_iter()
+        .filter_map(|(id, _)| others.iter().find(|a| a.id == id))
+        .map(|a| if a.role.is_empty() { format!("- {}", a.name) } else { format!("- {}: {}", a.name, a.role) })
+        .collect();
+    if !reach.is_empty() {
+        parts.push(format!(
+            "Agents you can message (the user linked you to them). Ask one something and get its answer with: kx link send NAME \"message\" [--wait SECONDS]; kx link list shows whether each is up.\n{}",
+            reach.join("\n")
+        ));
     }
     Ok(parts.join("\n\n"))
 }
 
-/// Whether the master agent may save memories now.
+/// The memory instructions and the index a run starts with (#129).
+fn memory_block(db: &Db, agent: &crate::agent::AgentRecord) -> Result<String> {
+    let (index, total) = crate::memory::index(db, &agent.ns, &agent.id, &format!("{} {}", agent.role, agent.command))?;
+    let mut b = String::from(
+        "Memory: notes KALYPSO keeps across runs, shared with the other agents in this namespace unless saved as private. You start with an index, one line per memory; read one in full with: kx memory recall ID, or search with: kx memory recall \"words\". When you learn something that will still matter in a later run, save it as one short fact: kx memory remember \"...\" (add --private to keep it to yourself, --about \"one line\" for its index entry). When a fact changes: kx memory update ID \"...\"; when it no longer holds: kx memory forget ID. Saving something close to an existing memory updates that one. Don't save secrets, what only matters to this run, or what you can look up again.",
+    );
+    if agent.master {
+        b.push_str(
+            " Save the user's preferences, their projects and repositories, decisions made and how they like to work, as you learn them.",
+        );
+    }
+    if index.is_empty() {
+        b.push_str("\nNothing is remembered yet.");
+    } else {
+        b.push_str("\nWhat is remembered (index):\n");
+        b.push_str(&index.iter().map(|(id, line)| format!("- [{id}] {line}")).collect::<Vec<_>>().join("\n"));
+        if total > index.len() {
+            b.push_str(&format!("\n({} more; search them with kx memory recall)", total - index.len()));
+        }
+    }
+    Ok(b)
+}
+
+/// Whether agents may save and see memories now (Chat settings → Memory).
 pub fn memory_on(db: &Db, ns: &str) -> Result<bool> {
     Ok(chat_settings(db, ns)?.memory)
 }
@@ -392,30 +376,59 @@ mod tests {
     }
 
     #[test]
+    fn agents_are_told_who_they_can_message() {
+        let (db, worker, master) = setup();
+        assert!(!compose(&db, &worker).unwrap().contains("kx link send"));
+        let link = crate::links::NewLink {
+            from_agent: master.id.clone(),
+            to_agent: Some(worker.id.clone()),
+            remote: None,
+            kind: "relay".into(),
+            protocol: "a2a".into(),
+            two_way: true,
+        };
+        crate::links::create(&db, "work", link).unwrap();
+        let w = compose(&db, &worker).unwrap();
+        assert!(w.contains("kx link send") && w.contains(&format!("- {}", master.name)), "{w}");
+    }
+
+    #[test]
     fn the_master_gets_its_settings_and_memory() {
         let (db, worker, master) = setup();
         set_chat_settings(
             &db,
             "work",
-            ChatSettings { instructions: "Answer in French.".into(), style: "concise".into(), stop_when_done: false, memory: true },
+            ChatSettings {
+                instructions: "Answer in French.".into(),
+                style: "concise".into(),
+                stop_when_done: false,
+                memory: true,
+                stop_crew: true,
+                manage: "full".into(),
+            },
         )
         .unwrap();
-        remember(&db, "work", "The main repo is acme/platform", "you").unwrap();
-        remember(&db, "work", "Prefers Podman", "kalypso").unwrap();
+        crate::memory::remember(&db, "work", None, "The main repo is acme/platform", None, false).unwrap();
+        crate::memory::remember(&db, "work", Some((&master.id, "kalypso")), "Prefers Podman", None, false).unwrap();
+        crate::memory::remember(&db, "work", Some((&master.id, "kalypso")), "Plans go to the Board first", None, true).unwrap();
         let text = compose(&db, &master).unwrap();
         assert!(text.contains("Answer in French."));
         assert!(text.contains("Keep replies short"));
         assert!(text.contains("Leave agents running"));
-        assert!(text.contains("] The main repo is acme/platform") && text.contains("] Prefers Podman"));
-        assert!(text.contains("kx-agent forget ID"));
-        // Workers never see the master's settings or memory.
-        assert_eq!(compose(&db, &worker).unwrap(), "");
+        assert!(
+            text.contains("] The main repo is acme/platform")
+                && text.contains("] Prefers Podman")
+                && text.contains("] Plans go to the Board first")
+        );
+        assert!(text.contains("kx memory forget ID") && text.contains("the user's preferences"));
+        // Workers get the shared memories, not the master's private ones or its settings.
+        let w = compose(&db, &worker).unwrap();
+        assert!(w.contains("] Prefers Podman") && !w.contains("Plans go to the Board"), "{w}");
+        assert!(!w.contains("Answer in French.") && !w.contains("the user's preferences"));
         // Memory off: none of it is given.
         set_chat_settings(&db, "work", ChatSettings { memory: false, ..chat_settings(&db, "work").unwrap() }).unwrap();
         assert!(!compose(&db, &master).unwrap().contains("acme/platform"));
+        assert!(!compose(&db, &worker).unwrap().contains("Memory:"));
         assert!(set_chat_settings(&db, "work", ChatSettings { style: "loud".into(), ..Default::default() }).is_err());
-        let id = memories(&db, "work").unwrap()[0].id.clone();
-        forget(&db, "work", &id, "user").unwrap();
-        assert_eq!(memories(&db, "work").unwrap().len(), 1);
     }
 }

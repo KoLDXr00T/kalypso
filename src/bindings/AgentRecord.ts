@@ -6,11 +6,13 @@ export type AgentRecord = { id: string, ns: string, name: string, role: string,
  */
 runtime: string, model: string, sandbox_id: string | null, 
 /**
- * For the command runtime: the shell command to run in the sandbox.
+ * For the command runtime: the shell command to run in the sandbox. For the model runtimes:
+ * its first task, delivered once per conversation.
  */
 command: string, 
 /**
- * Messages the agent may be sent per run; 0 means no limit.
+ * The command runtime: messages it may be sent per run. The model runtimes: model turns per
+ * task. 0 means no limit (the OpenAI-compatible runner still stops at 200).
  */
 max_turns: number, 
 /**
@@ -49,4 +51,8 @@ effort: string,
 /**
  * Agent-scoped secrets granted to it (secret ids), delivered to its sandbox.
  */
-secrets: Array<string>, };
+secrets: Array<string>, 
+/**
+ * "user" (made in the app) or "kalypso" (made by the master agent), like `Task::created_by`.
+ */
+created_by: string, };

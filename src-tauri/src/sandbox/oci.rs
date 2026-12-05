@@ -19,7 +19,7 @@ use bollard::Docker;
 use futures_util::stream::BoxStream;
 use futures_util::{StreamExt, TryStreamExt};
 
-use super::provider::{ExecStream, ProviderInfo, SandboxProvider};
+use super::provider::{ExecStream, ProviderInfo, SandboxProvider, SandboxStats};
 use super::{NewSandbox, SandboxStatusEvent};
 use crate::error::{KalypsoError, Result};
 
@@ -666,6 +666,15 @@ impl SandboxProvider for OciProvider {
         self.docker.resize_exec(handle, ResizeExecOptions { height: rows.max(1), width: cols.max(1) }).await.map_err(rt_err)
     }
 
+    /// One reading from the engine's stats endpoint. Without `one-shot` the engine waits for a
+    /// second sample (about a second), which gives the CPU delta.
+    async fn stats(&self, ns: &str, id: &str) -> Result<Option<SandboxStats>> {
+        let opts = bollard::container::StatsOptions { stream: false, one_shot: false };
+        let mut stream = self.docker.stats(&container_name(ns, id), Some(opts));
+        let Some(s) = stream.next().await.transpose().map_err(rt_err)? else { return Ok(None) };
+        Ok(Some(stats_of(&s)))
+    }
+
     async fn address(&self, ns: &str, id: &str) -> Result<Option<String>> {
         let info = self.docker.inspect_container(&container_name(ns, id), None::<InspectContainerOptions>).await.map_err(rt_err)?;
         Ok(info
@@ -708,6 +717,22 @@ impl SandboxProvider for OciProvider {
 }
 
 /// Map a container event action to the status KALYPSO shows. `None` for actions that don't change it.
+/// CPU percent from the delta between the two samples, as `docker stats` computes it, and
+/// memory without the inactive page cache (cgroup v2 `inactive_file`, v1 `total_inactive_file`).
+pub(crate) fn stats_of(s: &bollard::container::Stats) -> SandboxStats {
+    let cpu = s.cpu_stats.cpu_usage.total_usage.saturating_sub(s.precpu_stats.cpu_usage.total_usage) as f64;
+    let system = s.cpu_stats.system_cpu_usage.unwrap_or(0).saturating_sub(s.precpu_stats.system_cpu_usage.unwrap_or(0)) as f64;
+    let cores = s.cpu_stats.online_cpus.filter(|n| *n > 0).unwrap_or(1) as f64;
+    let cpu_pct = if system > 0.0 { cpu / system * cores * 100.0 } else { 0.0 };
+    let cache = match s.memory_stats.stats {
+        Some(bollard::container::MemoryStatsStats::V2(v)) => v.inactive_file,
+        Some(bollard::container::MemoryStatsStats::V1(v)) => v.total_inactive_file,
+        None => 0,
+    };
+    let mem_bytes = s.memory_stats.usage.unwrap_or(0).saturating_sub(cache);
+    SandboxStats { cpu_pct, mem_bytes }
+}
+
 pub fn status_for_action(action: &str) -> Option<&'static str> {
     match action {
         "start" | "unpause" | "restart" => Some("running"),

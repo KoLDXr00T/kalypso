@@ -686,6 +686,12 @@ async fn only_the_master_agent_manages_agents() {
     // The host TCP port doesn't serve these routes at all.
     assert_ne!(http.get(&tcp).bearer_auth(&master_key).send().await.unwrap().status(), 200);
 
+    // Memories come with the ids that update-memory and forget take (#160).
+    crate::memory::remember(&db, "work", None, "The user prefers Postgres", None, false).unwrap();
+    let base_mem = url.replace("/_kalypso/agents", "/_kalypso/memory");
+    let mems: Vec<serde_json::Value> = http.get(&base_mem).bearer_auth(&master_key).send().await.unwrap().json().await.unwrap();
+    assert!(mems.iter().any(|m| m["text"] == "The user prefers Postgres" && m["id"].as_str().is_some_and(|id| !id.is_empty())), "{mems:?}");
+
     // The master sees the others, not itself.
     let list: Vec<serde_json::Value> = http.get(&url).bearer_auth(&master_key).send().await.unwrap().json().await.unwrap();
     assert_eq!(list.len(), 1);
@@ -715,6 +721,96 @@ async fn only_the_master_agent_manages_agents() {
     assert_eq!(r.status(), 200);
     let audit = db.audit_list(Some("work"), Some("master.agent"), 10).unwrap();
     assert!(audit.iter().any(|a| a.actor == "kalypso" && a.action == "master.agent.stop" && a.target == "scout"));
+
+    // ---------- Plans (#89): the same master-only rule ----------
+    let rt = crate::sandbox::Runtime::with(vec![]);
+    let sup = crate::agent::supervisor::Supervisor::new(db.clone(), vault.clone(), rt);
+    gw.set_board(crate::task::Board::new(db.clone(), sup));
+    // Paused, so its steps stay queued (there's no container engine here to start it).
+    crate::agent::set_status(&db, &first_agent_id(&db), "paused", "by you").unwrap();
+    let base = url.trim_end_matches("/agents").to_string();
+    let r = http.post(format!("{base}/plans")).bearer_auth(&worker_key).json(&serde_json::json!({ "title": "x" })).send().await.unwrap();
+    assert_eq!(r.status(), 403, "a worker can't make plans");
+
+    let plan: serde_json::Value = http
+        .post(format!("{base}/plans"))
+        .bearer_auth(&master_key)
+        .json(&serde_json::json!({ "title": "Add rate limiting and update the docs" }))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    let pid = plan["id"].as_str().unwrap().to_string();
+    let add = |body: serde_json::Value| http.post(format!("{base}/plans/{pid}/tasks")).bearer_auth(&master_key).json(&body).send();
+    let first: serde_json::Value = add(serde_json::json!({ "agent": "scout", "title": "Add rate limiting", "brief": "Limit /login" }))
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!((first["agent"].as_str(), first["title"].as_str()), (Some("scout"), Some("Add rate limiting")));
+    let tid = first["id"].as_str().unwrap().to_string();
+    let second = add(serde_json::json!({ "agent": "scout", "title": "Document it", "after": [tid] })).await.unwrap();
+    assert_eq!(second.status(), 200);
+    // Not an agent, itself, or a dependency outside the plan.
+    assert_eq!(add(serde_json::json!({ "agent": "ghost", "title": "x" })).await.unwrap().status(), 404);
+    assert_eq!(add(serde_json::json!({ "agent": "kalypso", "title": "x" })).await.unwrap().status(), 404);
+    assert_eq!(add(serde_json::json!({ "agent": "scout", "title": "x", "after": ["task-nope"] })).await.unwrap().status(), 400);
+
+    let shown: serde_json::Value =
+        http.get(format!("{base}/plans/{pid}")).bearer_auth(&master_key).send().await.unwrap().json().await.unwrap();
+    assert_eq!(shown["tasks"].as_array().unwrap().len(), 2);
+    assert_eq!(shown["tasks"][1]["after"][0].as_str(), Some(first["id"].as_str().unwrap()));
+    // Steering reaches the step still waiting; a worker can't steer; stopping cancels what's left.
+    let steer = |key: &str| {
+        http.post(format!("{base}/plans/{pid}/steer"))
+            .bearer_auth(key)
+            .json(&serde_json::json!({ "text": "use Postgres, not SQLite" }))
+            .send()
+    };
+    assert_eq!(steer(&worker_key).await.unwrap().status(), 403);
+    let reached: serde_json::Value = steer(&master_key).await.unwrap().json().await.unwrap();
+    assert_eq!((reached["running"].as_u64(), reached["waiting"].as_u64()), (Some(0), Some(2)));
+    let waiting = crate::task::plan(&db, "work", &pid).unwrap().tasks.into_iter().find(|t| t.title == "Document it").unwrap();
+    assert!(waiting.description.contains("use Postgres, not SQLite"), "{}", waiting.description);
+    let stopped: serde_json::Value = http
+        .post(format!("{base}/plans/{pid}/stop"))
+        .bearer_auth(&master_key)
+        .json(&serde_json::json!({}))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(stopped["stopped"].as_u64(), Some(2), "both unfinished steps");
+    let r = http.post(format!("{base}/tasks/{tid}/cancel")).bearer_auth(&master_key).json(&serde_json::json!({})).send().await.unwrap();
+    assert_eq!(r.status(), 200);
+    // A task a person made on the Board is theirs.
+    let mine = crate::task::create(
+        &db,
+        "work",
+        crate::task::NewTask {
+            agent_id: first_agent_id(&db),
+            title: "Mine".into(),
+            description: None,
+            priority: None,
+            verify: None,
+            max_attempts: None,
+        },
+    )
+    .unwrap();
+    let r =
+        http.post(format!("{base}/tasks/{}/cancel", mine.id)).bearer_auth(&master_key).json(&serde_json::json!({})).send().await.unwrap();
+    assert_eq!(r.status(), 403);
+    let audit = db.audit_list(Some("work"), Some("master.task"), 10).unwrap();
+    assert!(audit.iter().any(|a| a.action == "master.task.create" && a.target == "Add rate limiting"));
+}
+
+fn first_agent_id(db: &Db) -> String {
+    crate::agent::list(db, "work").unwrap().into_iter().find(|a| a.name == "scout").unwrap().id
 }
 
 #[test]
@@ -772,4 +868,307 @@ async fn delivered_secrets_never_reach_the_model_provider() {
         e.db.with(|c| Ok(c.query_row("SELECT target FROM audit_log WHERE action = 'secret.redacted'", [], |r| r.get::<_, String>(0))?))
             .unwrap();
     assert!(audit.contains("DEPLOY_TOKEN") && audit.contains("STRIPE_KEY"), "{audit}");
+}
+
+// ---------- kx (#146): kalypso runs KALYPSO, with the user's yes for more reach ----------
+
+#[tokio::test]
+async fn kx_asks_before_widening_and_never_sees_secret_values() {
+    let db = Arc::new(Db::open_in_memory().unwrap());
+    db.with(|c| Ok(c.execute_batch("INSERT INTO namespaces (id, name) VALUES ('work','work');")?)).unwrap();
+    let vault = Arc::new(Vault::ephemeral());
+    vault.create_ns_key(&db, "work").unwrap();
+    db.with(|c| {
+        Ok(c.execute_batch(
+            "INSERT INTO sandboxes (id, ns, name, runtime, image, cpu, mem_mb, network) VALUES
+               ('sb-m','work','kalypso','docker','img',1,512,'isolated'), ('sb-w','work','scout','docker','img',1,512,'isolated');",
+        )?)
+    })
+    .unwrap();
+    let agent = |name: &str, sb: &str| crate::agent::NewAgent {
+        name: name.into(),
+        role: Some(format!("{name} role")),
+        runtime: "command".into(),
+        model: None,
+        sandbox_id: Some(sb.into()),
+        command: Some("true".into()),
+        max_turns: None,
+        restart: None,
+        max_restarts: None,
+        repo: None,
+        repo_account: None,
+        effort: None,
+    };
+    let master = crate::agent::create(&db, "work", agent("kalypso", "sb-m")).unwrap();
+    db.with(|c| Ok(c.execute("UPDATE agents SET master = 1 WHERE id = ?1", [&master.id])?)).unwrap();
+    crate::agent::create(&db, "work", agent("scout", "sb-w")).unwrap();
+    let master_key = mint_for_sandbox(&db, "work", "sb-m", "kalypso").unwrap();
+    let worker_key = mint_for_sandbox(&db, "work", "sb-w", "scout").unwrap();
+
+    let gw = Gateway::new(db.clone(), vault.clone(), Pricing::builtin());
+    gw.set_agents(crate::agent::supervisor::Supervisor::new(db.clone(), vault.clone(), crate::sandbox::Runtime::with(vec![])));
+    let mut asks = gw.approvals.subscribe();
+    let app = gw.sandbox_router();
+    let l = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let base = format!("http://{}/_kalypso/kx", l.local_addr().unwrap());
+    tokio::spawn(async move { axum::serve(l, app).await.unwrap() });
+    let http = reqwest::Client::new();
+    let run = |action: &str, body: serde_json::Value| http.post(format!("{base}/{action}")).bearer_auth(&master_key).json(&body).send();
+
+    // Only the master agent, and it can list what it may do.
+    assert_eq!(http.get(&base).bearer_auth(&worker_key).send().await.unwrap().status(), 403);
+    let r = http.post(format!("{base}/budget.show")).bearer_auth(&worker_key).json(&serde_json::json!({})).send().await.unwrap();
+    assert_eq!(r.status(), 403);
+    let actions: Vec<serde_json::Value> = http.get(&base).bearer_auth(&master_key).send().await.unwrap().json().await.unwrap();
+    let secret = actions.iter().find(|a| a["command"].as_str().unwrap().starts_with("kx secret request")).unwrap();
+    assert_eq!(secret["approval"], "yes");
+    assert_eq!(run("nope.nope", serde_json::json!({})).await.unwrap().status(), 404);
+
+    // Narrowing goes ahead: a blocking rule, a first monthly limit.
+    let r = run("rule.add", serde_json::json!({ "name": "No prod", "rule": "Never touch production" })).await.unwrap();
+    assert_eq!(r.status(), 200);
+    let r = run("budget.limit", serde_json::json!({ "usd": 5.0 })).await.unwrap();
+    assert_eq!(r.status(), 200);
+    assert!(asks.try_recv().is_err(), "nothing was asked");
+
+    // Widening waits: a no changes nothing.
+    let pending = tokio::spawn(run("budget.limit", serde_json::json!({ "usd": 50.0 })));
+    let req = asks.recv().await.unwrap();
+    assert_eq!(req.policy_id, super::kx::POLICY_ID);
+    assert!(req.action.contains("raise the monthly limit"), "{}", req.action);
+    gw.approvals.decide("work", &req.id, false, false).unwrap();
+    let r = pending.await.unwrap().unwrap();
+    assert_eq!(r.status(), 403);
+    assert!(r.text().await.unwrap().contains("said no"));
+    assert_eq!(crate::budget::get(&db, "work").unwrap().monthly_limit, 5_000_000);
+
+    // A yes goes through.
+    let pending = tokio::spawn(run("rule.delete", serde_json::json!({ "id": "No prod" })));
+    let req = asks.recv().await.unwrap();
+    assert!(req.action.contains("delete rule \"No prod\""));
+    gw.approvals.decide("work", &req.id, true, false).unwrap();
+    assert_eq!(pending.await.unwrap().unwrap().status(), 200);
+    assert!(crate::policy::list(&db, "work").unwrap().iter().all(|p| p.name != "No prod"));
+
+    // A secret: the user adds the value in the app (here, straight into the vault), then says yes.
+    let pending = tokio::spawn(run("secret.request", serde_json::json!({ "name": "STRIPE_KEY", "why": "for the billing tests" })));
+    let req = asks.recv().await.unwrap();
+    assert_eq!(req.policy_id, super::kx::SECRET_POLICY_ID);
+    assert_eq!(req.action, super::kx::secret_request_action("STRIPE_KEY", "agent"));
+    vault.set(&db, "work", "STRIPE_KEY", "sk_live_value", "agent").unwrap();
+    gw.approvals.decide("work", &req.id, true, false).unwrap();
+    let r = pending.await.unwrap().unwrap();
+    assert_eq!(r.status(), 200);
+    let body = r.text().await.unwrap();
+    assert!(body.contains("\"added\":true") && !body.contains("sk_live_value"), "{body}");
+    let listed = run("secret.list", serde_json::json!({})).await.unwrap().text().await.unwrap();
+    assert!(listed.contains("STRIPE_KEY") && !listed.contains("sk_live_value"), "{listed}");
+    // Approved without adding it: kalypso is told it isn't there.
+    let pending = tokio::spawn(run("secret.request", serde_json::json!({ "name": "OTHER_KEY" })));
+    let req = asks.recv().await.unwrap();
+    gw.approvals.decide("work", &req.id, true, false).unwrap();
+    assert_eq!(pending.await.unwrap().unwrap().status(), 409);
+    // Bad names, provider keys, and secrets that exist are refused before asking.
+    assert_eq!(run("secret.request", serde_json::json!({ "name": "lower" })).await.unwrap().status(), 400);
+    assert_eq!(run("secret.request", serde_json::json!({ "name": "OPENAI", "scope": "gateway" })).await.unwrap().status(), 400);
+    assert_eq!(run("secret.request", serde_json::json!({ "name": "STRIPE_KEY" })).await.unwrap().status(), 409);
+    assert!(asks.try_recv().is_err());
+
+    // Read-only: looking works, changing is refused with the reason; off refuses everything.
+    let set = |manage: &str| {
+        let s = crate::prompts::ChatSettings { manage: manage.into(), ..Default::default() };
+        crate::prompts::set_chat_settings(&db, "work", s).unwrap();
+    };
+    set("read");
+    assert_eq!(run("budget.show", serde_json::json!({})).await.unwrap().status(), 200);
+    let r = run("rule.add", serde_json::json!({ "name": "x", "rule": "y" })).await.unwrap();
+    assert_eq!(r.status(), 403);
+    assert!(r.text().await.unwrap().contains("read-only"));
+    set("off");
+    assert_eq!(run("budget.show", serde_json::json!({})).await.unwrap().status(), 403);
+    set("full");
+
+    // Each change is recorded for Ask's cards, with Undo where it can be taken back.
+    let changes = crate::kx_changes::list(&db, "work", "").unwrap();
+    let actions: Vec<&str> = changes.iter().map(|c| c.action.as_str()).collect();
+    assert_eq!(actions, ["rule.add", "budget.limit", "rule.delete", "secret.request"], "denied and refused changes aren't recorded");
+    assert_eq!(changes[1].summary, "Monthly limit none to $5.00");
+    assert!(changes.iter().take(3).all(|c| c.undoable));
+    assert!(!changes[3].undoable && changes[3].why_not.contains("Vault"));
+    let sup = crate::agent::supervisor::Supervisor::new(db.clone(), vault.clone(), crate::sandbox::Runtime::with(vec![]));
+    let board = crate::task::Board::new(db.clone(), sup.clone());
+    let rt = crate::sandbox::Runtime::with(vec![]);
+    let ucx = crate::kx_changes::Ctx { db: &db, vault: &vault, rt: &rt, sup: &sup, board: &board };
+    // Undo the deleted rule: it's back. Undo the first limit: there's none again.
+    let back = crate::kx_changes::undo(&ucx, "work", &changes[2].id).await.unwrap();
+    assert!(!back.undone_at.is_empty());
+    assert!(crate::policy::list(&db, "work").unwrap().iter().any(|p| p.name == "No prod"));
+    crate::kx_changes::undo(&ucx, "work", &changes[1].id).await.unwrap();
+    assert_eq!(crate::budget::get(&db, "work").unwrap().monthly_limit, 0);
+    // Not twice, not what can't be undone, not from another namespace.
+    assert!(crate::kx_changes::undo(&ucx, "work", &changes[2].id).await.is_err());
+    assert!(crate::kx_changes::undo(&ucx, "work", &changes[3].id).await.is_err());
+    assert!(crate::kx_changes::undo(&ucx, "lab", &changes[0].id).await.is_err());
+
+    // Every change is audited under kalypso's name.
+    let audit = db.audit_list(Some("work"), Some("kx."), 50).unwrap();
+    for action in ["kx.rule.add", "kx.budget.limit", "kx.rule.delete", "kx.secret.request", "kx.denied"] {
+        assert!(
+            audit.iter().any(|a| a.action == action && a.actor == "kalypso"),
+            "{action} in {:?}",
+            audit.iter().map(|a| &a.action).collect::<Vec<_>>()
+        );
+    }
+}
+
+#[tokio::test]
+async fn an_agent_repeating_one_call_is_stopped() {
+    let e = env().await;
+    let gw = Gateway::new(e.db.clone(), e.vault.clone(), Pricing::builtin());
+    let addr = format!("http://{}", gw.listen_tcp(0).await.unwrap());
+    let token = mint(&e.db, "work", None, "agent").unwrap().token;
+    let same = serde_json::json!({"kind": "bash", "command": "npm test"});
+    for _ in 0..5 {
+        assert_eq!(check(&addr, &token, same.clone()).await.decision, "allow");
+    }
+    let d = check(&addr, &token, same.clone()).await;
+    assert_eq!(d.decision, "deny");
+    assert!(d.reason.unwrap().starts_with("stuck: the same call 6 times in a row (npm test)"));
+    // A different call goes through.
+    assert_eq!(check(&addr, &token, serde_json::json!({"kind": "bash", "command": "ls"})).await.decision, "allow");
+}
+
+#[tokio::test]
+async fn agents_share_memories_and_keep_private_ones_to_themselves() {
+    let db = Arc::new(Db::open_in_memory().unwrap());
+    db.with(|c| Ok(c.execute_batch("INSERT INTO namespaces (id, name) VALUES ('work','work');")?)).unwrap();
+    let vault = Arc::new(Vault::ephemeral());
+    vault.create_ns_key(&db, "work").unwrap();
+    db.with(|c| {
+        Ok(c.execute_batch(
+            "INSERT INTO sandboxes (id, ns, name, runtime, image, cpu, mem_mb, network) VALUES
+               ('sb-a','work','a','docker','img',1,512,'isolated'), ('sb-b','work','b','docker','img',1,512,'isolated');",
+        )?)
+    })
+    .unwrap();
+    let agent = |name: &str, sb: &str| crate::agent::NewAgent {
+        name: name.into(),
+        role: None,
+        runtime: "command".into(),
+        model: None,
+        sandbox_id: Some(sb.into()),
+        command: Some("true".into()),
+        max_turns: None,
+        restart: None,
+        max_restarts: None,
+        repo: None,
+        repo_account: None,
+        effort: None,
+    };
+    crate::agent::create(&db, "work", agent("scout", "sb-a")).unwrap();
+    crate::agent::create(&db, "work", agent("coder", "sb-b")).unwrap();
+    let (ka, kb) = (mint_for_sandbox(&db, "work", "sb-a", "scout").unwrap(), mint_for_sandbox(&db, "work", "sb-b", "coder").unwrap());
+    let gw = Gateway::new(db.clone(), vault.clone(), Pricing::builtin());
+    gw.set_agents(crate::agent::supervisor::Supervisor::new(db.clone(), vault.clone(), crate::sandbox::Runtime::with(vec![])));
+    let app = gw.sandbox_router();
+    let l = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let base = format!("http://{}/_kalypso/memory", l.local_addr().unwrap());
+    tokio::spawn(async move { axum::serve(l, app).await.unwrap() });
+    let http = reqwest::Client::new();
+
+    let save = |key: &str, body: serde_json::Value| http.post(&base).bearer_auth(key).json(&body).send();
+    let r: serde_json::Value = save(&ka, serde_json::json!({"text": "The billing tests read STRIPE_TEST_KEY from the vault."}))
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!((r["scope"].as_str(), r["updated"].as_bool()), (Some("namespace"), Some(false)));
+    save(&ka, serde_json::json!({"text": "My own scratch notes live in /work/notes.", "private": true})).await.unwrap();
+
+    // The other agent finds the shared one by an exact name, and never sees the private one.
+    let found: Vec<serde_json::Value> =
+        http.get(format!("{base}/recall?q=STRIPE_TEST_KEY+tests")).bearer_auth(&kb).send().await.unwrap().json().await.unwrap();
+    assert_eq!(found.len(), 1);
+    assert!(found[0]["text"].as_str().unwrap().contains("STRIPE_TEST_KEY"));
+    let all: Vec<serde_json::Value> = http.get(&base).bearer_auth(&kb).send().await.unwrap().json().await.unwrap();
+    assert!(all.iter().all(|m| m["scope"] == "namespace"), "{all:?}");
+    let none: Vec<serde_json::Value> =
+        http.get(format!("{base}/recall?q=scratch%20notes")).bearer_auth(&kb).send().await.unwrap().json().await.unwrap();
+    assert!(none.is_empty());
+
+    // Memory off: nothing is saved or found.
+    crate::prompts::set_chat_settings(&db, "work", crate::prompts::ChatSettings { memory: false, ..Default::default() }).unwrap();
+    assert_eq!(save(&kb, serde_json::json!({"text": "x y z"})).await.unwrap().status(), 403);
+    assert_eq!(http.get(&base).bearer_auth(&ka).send().await.unwrap().status(), 403);
+}
+
+#[tokio::test]
+async fn agents_message_each_other_only_over_a_link() {
+    let db = Arc::new(Db::open_in_memory().unwrap());
+    db.with(|c| Ok(c.execute_batch("INSERT INTO namespaces (id, name) VALUES ('work','work');")?)).unwrap();
+    let vault = Arc::new(Vault::ephemeral());
+    vault.create_ns_key(&db, "work").unwrap();
+    db.with(|c| {
+        Ok(c.execute_batch(
+            "INSERT INTO sandboxes (id, ns, name, runtime, image, cpu, mem_mb, network) VALUES
+               ('sb-a','work','a','docker','img',1,512,'isolated'), ('sb-b','work','b','docker','img',1,512,'isolated'),
+               ('sb-c','work','c','docker','img',1,512,'isolated');",
+        )?)
+    })
+    .unwrap();
+    let agent = |name: &str, sb: &str| crate::agent::NewAgent {
+        name: name.into(),
+        role: Some(format!("{name} role")),
+        runtime: "command".into(),
+        model: None,
+        sandbox_id: Some(sb.into()),
+        command: Some("true".into()),
+        max_turns: None,
+        restart: None,
+        max_restarts: None,
+        repo: None,
+        repo_account: None,
+        effort: None,
+    };
+    let scout = crate::agent::create(&db, "work", agent("scout", "sb-a")).unwrap();
+    let coder = crate::agent::create(&db, "work", agent("coder", "sb-b")).unwrap();
+    crate::agent::create(&db, "work", agent("writer", "sb-c")).unwrap();
+    let ka = mint_for_sandbox(&db, "work", "sb-a", "scout").unwrap();
+    let kc = mint_for_sandbox(&db, "work", "sb-c", "writer").unwrap();
+    let gw = Gateway::new(db.clone(), vault.clone(), Pricing::builtin());
+    gw.set_agents(crate::agent::supervisor::Supervisor::new(db.clone(), vault.clone(), crate::sandbox::Runtime::with(vec![])));
+    let app = gw.sandbox_router();
+    let l = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let base = format!("http://{}/_kalypso/links", l.local_addr().unwrap());
+    tokio::spawn(async move { axum::serve(l, app).await.unwrap() });
+    let http = reqwest::Client::new();
+    let send =
+        |key: &str, to: &str| http.post(format!("{base}/{to}/message")).bearer_auth(key).json(&serde_json::json!({"text": "hi"})).send();
+
+    // No link: refused, and nobody to reach.
+    assert_eq!(send(&ka, "coder").await.unwrap().status(), 403);
+    let none: Vec<serde_json::Value> = http.get(&base).bearer_auth(&ka).send().await.unwrap().json().await.unwrap();
+    assert!(none.is_empty());
+
+    // A link from scout to coder: scout gets past the check (here there's no engine to start coder).
+    let link = crate::links::NewLink {
+        from_agent: scout.id.clone(),
+        to_agent: Some(coder.id.clone()),
+        remote: None,
+        kind: "relay".into(),
+        protocol: "a2a".into(),
+        two_way: false,
+    };
+    crate::links::create(&db, "work", link).unwrap();
+    let r = send(&ka, "coder").await.unwrap();
+    assert_ne!(r.status(), 403);
+    assert!(r.text().await.unwrap().contains("didn't start"));
+    let reach: Vec<serde_json::Value> = http.get(&base).bearer_auth(&ka).send().await.unwrap().json().await.unwrap();
+    assert_eq!(reach.len(), 1);
+    assert_eq!(reach[0]["name"], "coder");
+    // Writer has no link, and unknown names are not found.
+    assert_eq!(send(&kc, "coder").await.unwrap().status(), 403);
+    assert_eq!(send(&ka, "ghost").await.unwrap().status(), 404);
+    assert!(db.audit_list(Some("work"), Some("link."), 10).unwrap().iter().any(|a| a.action == "link.create"));
 }

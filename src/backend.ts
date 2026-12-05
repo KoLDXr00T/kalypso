@@ -2,6 +2,9 @@ import { useEffect, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import type { PullRequest } from "./bindings/PullRequest";
+import type { BackupInfo } from "./bindings/BackupInfo";
+import type { DataInfo } from "./bindings/DataInfo";
+import type { PruneReport } from "./bindings/PruneReport";
 import type { GhInfo } from "./bindings/GhInfo";
 import type { Account } from "./bindings/Account";
 import type { DeviceStart } from "./bindings/DeviceStart";
@@ -16,6 +19,10 @@ import type { AgentPatch } from "./bindings/AgentPatch";
 import type { AgentRecord } from "./bindings/AgentRecord";
 import type { AgentRun } from "./bindings/AgentRun";
 import type { AgentUpdate } from "./bindings/AgentUpdate";
+import type { AgentDelta } from "./bindings/AgentDelta";
+import type { Chat as ChatRecord } from "./bindings/Chat";
+import type { ChatImport } from "./bindings/ChatImport";
+import type { KxChange } from "./bindings/KxChange";
 import type { NewAgent } from "./bindings/NewAgent";
 import type { Budget as BudgetRecord } from "./bindings/Budget";
 import type { BudgetAlert } from "./bindings/BudgetAlert";
@@ -36,6 +43,7 @@ import type { McpInput } from "./bindings/McpInput";
 import type { ModelProvider } from "./bindings/ModelProvider";
 import type { ProviderInput } from "./bindings/ProviderInput";
 import type { Task as TaskRecord } from "./bindings/Task";
+import type { Plan } from "./bindings/Plan";
 import type { NewTask } from "./bindings/NewTask";
 import type { TaskPatch } from "./bindings/TaskPatch";
 import type { PromptInput } from "./bindings/PromptInput";
@@ -54,6 +62,14 @@ import type { SandboxStatusEvent } from "./bindings/SandboxStatusEvent";
 import type { SecretMeta } from "./bindings/SecretMeta";
 import type { Action } from "./store";
 import type { Agent, Namespace, Policy, Sandbox, Secret } from "./types";
+import type { AgentSession } from "./bindings/AgentSession";
+import type { MetricsRange } from "./bindings/MetricsRange";
+import type { MetricsTick } from "./bindings/MetricsTick";
+import type { CleanupReport } from "./bindings/CleanupReport";
+import type { Link as LinkRecord } from "./bindings/Link";
+import type { NewLink } from "./bindings/NewLink";
+import type { Changes as ChangesRecord } from "./bindings/Changes";
+import type { ChangedFile } from "./bindings/ChangedFile";
 
 // Calls into the Rust core (src-tauri/src/ipc.rs). In a plain browser
 // (`npm run dev`) there is no core, and the app runs on mock data instead.
@@ -69,6 +85,11 @@ export const api = {
   coreInfo: () => invoke<CoreInfo>("core_info"),
   ghInfo: () => invoke<GhInfo>("gh_info"),
   ghAccounts: () => invoke<Account[]>("gh_accounts"),
+  changesOverview: (ns: string, days: number) => invoke<ChangesRecord>("changes_overview", { ns, days }),
+  changesFollow: (ns: string, repo: string, accountId: string) => invoke<ChangesRecord>("changes_follow", { ns, repo, accountId }),
+  changesUnfollow: (ns: string, repo: string) => invoke<void>("changes_unfollow", { ns, repo }),
+  changesSync: (ns: string) => invoke<ChangesRecord>("changes_sync", { ns }),
+  changesCommitFiles: (ns: string, repo: string, sha: string) => invoke<ChangedFile[]>("changes_commit_files", { ns, repo, sha }),
   ghConnectToken: (label: string, token: string, namespaces: string[], replace?: string) => invoke<Account>("gh_connect_token", { label, token, namespaces, replace: replace ?? null }),
   ghDeviceStart: () => invoke<DeviceStart>("gh_device_start"),
   ghDevicePoll: (deviceCode: string, label: string, namespaces: string[], replace?: string) => invoke<DevicePoll>("gh_device_poll", { deviceCode, label, namespaces, replace: replace ?? null }),
@@ -82,6 +103,12 @@ export const api = {
   setupKeyCheck: (ns: string) => invoke<KeyCheck>("setup_key_check", { ns }),
   appRestart: () => invoke<void>("app_restart"),
   auditList: (ns: string | null, action: string | null, limit = 200) => invoke<AuditEntry[]>("audit_list", { ns, action, limit }),
+  dataInfo: () => invoke<DataInfo>("data_info"),
+  dataBackup: () => invoke<BackupInfo>("data_backup"),
+  dataRestore: (name: string) => invoke<void>("data_restore", { name }),
+  dataRestoreCancel: () => invoke<void>("data_restore_cancel"),
+  dataSetRetention: (days: number) => invoke<void>("data_set_retention", { days }),
+  dataPrune: () => invoke<PruneReport>("data_prune"),
   settingsGet: (key: string) => invoke<unknown>("settings_get", { key }),
   settingsSet: (key: string, value: unknown) => invoke<void>("settings_set", { key, value }),
   nsList: () => invoke<NsRecord[]>("ns_list"),
@@ -124,6 +151,15 @@ export const api = {
   providerRemove: (ns: string, id: string) => invoke<void>("provider_remove", { ns, id }),
   providerModels: (ns: string, id: string) => invoke<string[]>("provider_models", { ns, id }),
   masterNewChat: (ns: string) => invoke<AgentRecord | null>("master_new_chat", { ns }),
+  chatList: (ns: string) => invoke<ChatRecord[]>("chat_list", { ns }),
+  chatCreate: (ns: string) => invoke<ChatRecord>("chat_create", { ns }),
+  chatRename: (ns: string, id: string, title: string) => invoke<ChatRecord>("chat_rename", { ns, id, title }),
+  chatArchive: (ns: string, id: string, archived: boolean) => invoke<ChatRecord>("chat_archive", { ns, id, archived }),
+  chatDelete: (ns: string, id: string) => invoke<void>("chat_delete", { ns, id }),
+  chatSearch: (ns: string, query: string) => invoke<string[]>("chat_search", { ns, query }),
+  chatImport: (ns: string, chats: ChatImport[]) => invoke<number>("chat_import", { ns, chats }),
+  kxChanges: (ns: string, since: string) => invoke<KxChange[]>("kx_changes", { ns, since }),
+  kxUndo: (ns: string, id: string) => invoke<KxChange>("kx_undo", { ns, id }),
   mcpList: (ns: string) => invoke<McpServer[]>("mcp_list", { ns }),
   mcpSave: (ns: string, server: McpInput) => invoke<McpServer>("mcp_save", { ns, server }),
   mcpDelete: (ns: string, id: string) => invoke<void>("mcp_delete", { ns, id }),
@@ -134,6 +170,12 @@ export const api = {
   skillAssign: (ns: string, id: string, agentId: string, on: boolean) => invoke<Skill>("skill_assign", { ns, id, agentId, on }),
   promptAssign: (ns: string, id: string, agentId: string, on: boolean) => invoke<void>("prompt_assign", { ns, id, agentId, on }),
   taskList: (ns: string) => invoke<TaskRecord[]>("task_list", { ns }),
+  planList: (ns: string, since: string, until: string) => invoke<Plan[]>("plan_list", { ns, since, until }),
+  taskActivity: (ns: string, id: string) => invoke<AgentEvent[]>("task_activity", { ns, id }),
+  taskRetry: (ns: string, id: string) => invoke<TaskRecord>("task_retry", { ns, id }),
+  taskCancel: (ns: string, id: string) => invoke<TaskRecord>("task_cancel", { ns, id }),
+  planSteer: (ns: string, id: string, text: string) => invoke<[number, number]>("plan_steer", { ns, id, text }),
+  planStop: (ns: string, id: string) => invoke<number>("plan_stop", { ns, id }),
   taskCreate: (ns: string, task: NewTask) => invoke<TaskRecord>("task_create", { ns, task }),
   taskUpdate: (ns: string, id: string, patch: TaskPatch) => invoke<TaskRecord>("task_update", { ns, id, patch }),
   taskMove: (ns: string, id: string, status: string) => invoke<TaskRecord>("task_move", { ns, id, status }),
@@ -144,9 +186,9 @@ export const api = {
   promptDelete: (ns: string, id: string) => invoke<void>("prompt_delete", { ns, id }),
   chatSettingsGet: (ns: string) => invoke<ChatSettings>("chat_settings_get", { ns }),
   chatSettingsSet: (ns: string, settings: ChatSettings) => invoke<ChatSettings>("chat_settings_set", { ns, settings }),
-  memoryList: (ns: string) => invoke<Memory[]>("memory_list", { ns }),
-  memoryAdd: (ns: string, text: string) => invoke<Memory>("memory_add", { ns, text }),
-  memoryEdit: (ns: string, id: string, text: string) => invoke<void>("memory_edit", { ns, id, text }),
+  memoryList: (ns: string, scope?: string, agent?: string, query?: string) => invoke<Memory[]>("memory_list", { ns, scope, agent, query }),
+  memoryAdd: (ns: string, text: string, about?: string) => invoke<Memory>("memory_add", { ns, text, about }),
+  memoryEdit: (ns: string, id: string, text: string, about?: string) => invoke<Memory>("memory_edit", { ns, id, text, about }),
   memoryDelete: (ns: string, id: string) => invoke<void>("memory_delete", { ns, id }),
   agentStart: (ns: string, id: string) => invoke<AgentRecord>("agent_start", { ns, id }),
   agentStop: (ns: string, id: string) => invoke<AgentRecord>("agent_stop", { ns, id }),
@@ -157,9 +199,18 @@ export const api = {
   agentAttach: (ns: string, id: string, name: string, data: string) => invoke<string>("agent_attach", { ns, id, name, data }),
   /** Start the agent's conversation afresh; it stops, and the next message starts clean. */
   agentNewConversation: (ns: string, id: string) => invoke<AgentRecord>("agent_new_conversation", { ns, id }),
+  agentSession: (ns: string, id: string) => invoke<AgentSession | null>("agent_session", { ns, id }),
+  agentContinueFrom: (ns: string, id: string, from: string) => invoke<AgentRecord>("agent_continue_from", { ns, id, from }),
   agentRuns: (ns: string, id: string, limit = 50) => invoke<AgentRun[]>("agent_runs", { ns, id, limit }),
   agentEvents: (ns: string, runId: string, after = 0) => invoke<AgentEvent[]>("agent_events", { ns, runId, after }),
   usageSummary: (ns: string | null, days: number) => invoke<UsageSummary>("usage_summary", { ns, days }),
+  metricsQuery: (ns: string, keys: string[], minutes: number, points: number) => invoke<MetricsRange>("metrics_query", { ns, keys, minutes, points }),
+  cleanupReport: (ns: string, days: number) => invoke<CleanupReport>("cleanup_report", { ns, days }),
+  cleanupSet: (ns: string, off: string[]) => invoke<void>("cleanup_set", { ns, off }),
+  connectionList: (ns: string) => invoke<LinkRecord[]>("connection_list", { ns }),
+  connectionCreate: (ns: string, link: NewLink) => invoke<LinkRecord>("connection_create", { ns, link }),
+  connectionTest: (ns: string, id: string) => invoke<LinkRecord>("connection_test", { ns, id }),
+  connectionDelete: (ns: string, id: string) => invoke<void>("connection_delete", { ns, id }),
   sandboxProviders: () => invoke<ProviderInfo[]>("sandbox_providers"),
   sandboxList: (ns: string) => invoke<SandboxRecord[]>("sandbox_list", { ns }),
   sandboxCreate: (ns: string, spec: NewSandbox) => invoke<SandboxRecord>("sandbox_create", { ns, spec }),
@@ -219,7 +270,15 @@ export const onSandboxStatus = (fn: (e: SandboxStatusEvent) => void) => listen<S
 export const onEngine = (fn: (kind: string) => void) => listen<string>("core://engine", (e) => fn(e.payload));
 
 /** Every model request metered by the gateway (src-tauri/src/events.rs). */
+/** A namespace's Changes were synced from GitHub (src-tauri/src/events.rs, #29). */
+export const onChangesSynced = (fn: (ns: string) => void) => listen<string>("changes://synced", (e) => fn(e.payload));
+
 export const onUsage = (fn: (e: UsageEvent) => void) => listen<UsageEvent>("usage://event", (e) => fn(e.payload));
+
+/** The current minute's numbers per namespace, every 2 s (src-tauri/src/events.rs, #21). */
+export const onMetricsTick = (fn: (t: MetricsTick) => void) => listen<MetricsTick>("metrics://tick", (e) => fn(e.payload));
+/** A namespace's links went up or down (src-tauri/src/events.rs, #23). */
+export const onLinksChanged = (fn: (ns: string) => void) => listen<string>("links://changed", (e) => fn(e.payload));
 
 /** Budget caps reached or crossed (src-tauri/src/budget.rs). Also shown as desktop notifications. */
 export const onBudgetAlert = (fn: (e: BudgetAlert) => void) => listen<BudgetAlert>("budget://alert", (e) => fn(e.payload));
@@ -241,6 +300,8 @@ export function useBudgetOverview(ns: string) {
 
 /** A tool call waiting for the user (src-tauri/src/policy.rs). */
 export const onPolicyApproval = (fn: (e: ApprovalRequest) => void) => listen<ApprovalRequest>("policy://approval", (e) => fn(e.payload));
+/** An approval stopped waiting: answered anywhere (here or in the chat), or timed out. */
+export const onPolicySettled = (fn: (id: string) => void) => listen<string>("policy://settled", (e) => fn(e.payload));
 /** A policy decision was logged in this namespace. */
 export const onPolicyLog = (fn: (ns: string) => void) => listen<string>("policy://log", (e) => fn(e.payload));
 
@@ -255,6 +316,8 @@ export const onTaskChanged = (fn: (ns: string) => void) => listen<string>("task:
 
 /** Agent status changes and transcript lines (src-tauri/src/agent/supervisor.rs). */
 export const onAgentUpdate = (fn: (e: AgentUpdate) => void) => listen<AgentUpdate>("agent://update", (e) => fn(e.payload));
+/** Part of a reply still being written; never stored (the full text arrives as an update). */
+export const onAgentDelta = (fn: (e: AgentDelta) => void) => listen<AgentDelta>("agent://delta", (e) => fn(e.payload));
 
 /** Open a link in the system browser (the desktop app's webview can't), or a new tab in the browser preview. */
 export function openUrl(url: string) {

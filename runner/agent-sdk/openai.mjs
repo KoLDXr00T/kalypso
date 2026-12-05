@@ -5,7 +5,8 @@
 //           KALYPSO_MODEL     the model name at that provider
 //           KALYPSO_TASK      the first task, KALYPSO_ROLE, KALYPSO_MAX_TURNS, KALYPSO_REPO*
 //   stdin   one JSON object per line: {"type":"message","text":"..."}
-//   stdout  one JSON event per line: {"t":"ready"|"text"|"tool"|"output"|"policy"|"result"|"error","text":...}
+//   stdout  one JSON event per line: {"t":"ready"|"text"|"tool"|"output"|"policy"|"result"|"error","text":...};
+//           "result" also has "ok": false when it stopped at its turn limit
 //
 // Model calls go through the KALYPSO gateway (socket or relay) with the sandbox's virtual key;
 // the provider's real key and base URL are gateway secrets and never enter the sandbox. Every
@@ -16,6 +17,8 @@ import http from "node:http";
 import path from "node:path";
 import readline from "node:readline";
 import { spawn, spawnSync } from "node:child_process";
+import { fromOpenAI, openSession, projectInstructions, toOpenAI } from "./session.mjs";
+import { SUMMARY_PROMPT, afterSummary, clearToolResults, estimate, kTokens, tailStart, thresholds, windowFor } from "./context.mjs";
 
 const SOCK = process.env.KALYPSO_GATEWAY_SOCK || "/run/kalypso/gateway/gateway.sock";
 const KEY_FILE = process.env.KALYPSO_GATEWAY_KEY_FILE || "/run/kalypso/secrets/KALYPSO_GATEWAY_KEY";
@@ -29,7 +32,31 @@ const MAX_OUT = 20000;
 const MAX_TURNS = Number(process.env.KALYPSO_MAX_TURNS) || 200;
 const WORK = process.env.KALYPSO_REPO_DIR || process.env.KALYPSO_CWD || "/work";
 
-const emit = (event) => process.stdout.write(JSON.stringify(event) + "\n");
+// Partial reply text ("delta") is shown live but never stored: it is gathered for a moment and
+// sent as one line, so a fast model doesn't print a line per token. Any other event drops what
+// is still gathered, since the full text it belongs to has arrived (or the reply was cut short).
+const DELTA_MS = 50;
+let gathered = "";
+let gatherTimer = null;
+const write = (event) => process.stdout.write(JSON.stringify(event) + "\n");
+const flushDelta = () => {
+  if (gatherTimer) clearTimeout(gatherTimer);
+  gatherTimer = null;
+  if (gathered) write({ t: "delta", text: gathered });
+  gathered = "";
+};
+const delta = (text) => {
+  if (!text) return;
+  gathered += text;
+  if (gathered.length >= 4000) flushDelta();
+  else if (!gatherTimer) gatherTimer = setTimeout(flushDelta, DELTA_MS);
+};
+const emit = (event) => {
+  if (gatherTimer) clearTimeout(gatherTimer);
+  gatherTimer = null;
+  gathered = "";
+  write(event);
+};
 const clip = (s, n = MAX_OUT) => (s.length > n ? s.slice(0, n) + `\n… (${s.length - n} more characters)` : s);
 const fail = (text, code = 2) => {
   emit({ t: "error", text });
@@ -71,6 +98,76 @@ function post(urlPath, payload, timeoutMs = 600_000) {
         res.setEncoding("utf8");
         res.on("data", (c) => (data += c));
         res.on("end", () => {
+          let parsed = data;
+          try { parsed = JSON.parse(data); } catch { /* not JSON: keep the text */ }
+          resolve({ status: res.statusCode, body: parsed, headers: res.headers });
+        });
+      },
+    );
+    req.setTimeout(timeoutMs, () => req.destroy(new Error(`no answer within ${Math.round(timeoutMs / 1000)} s`)));
+    req.on("error", reject);
+    req.end(body);
+  });
+}
+
+/**
+ * Chat Completions chunks (`stream: true`), put back together as the one message a plain call
+ * returns: `{ choices: [{ message }], usage }`. Each piece of text also goes to `onText`.
+ */
+export function assemble() {
+  const message = { role: "assistant", content: "", tool_calls: [] };
+  let usage;
+  return {
+    chunk(c, onText) {
+      if (c?.usage) usage = c.usage;
+      const d = c?.choices?.[0]?.delta;
+      if (!d) return;
+      if (typeof d.content === "string" && d.content) {
+        message.content += d.content;
+        onText?.(d.content);
+      }
+      for (const t of d.tool_calls ?? []) {
+        const i = Number.isInteger(t.index) ? t.index : message.tool_calls.length;
+        const call = (message.tool_calls[i] ??= { id: "", type: "function", function: { name: "", arguments: "" } });
+        if (t.id) call.id = t.id;
+        if (t.function?.name) call.function.name += t.function.name;
+        if (t.function?.arguments) call.function.arguments += t.function.arguments;
+      }
+    },
+    done() {
+      const tool_calls = message.tool_calls.filter(Boolean);
+      return { choices: [{ message: { role: "assistant", content: message.content || null, ...(tool_calls.length ? { tool_calls } : {}) } }], ...(usage ? { usage } : {}) };
+    },
+  };
+}
+
+/** A streamed model call: like post(), but text goes to `onText` as it arrives. Errors answer as plain JSON. */
+function postStream(urlPath, payload, onText, timeoutMs = 600_000) {
+  return new Promise((resolve, reject) => {
+    const body = JSON.stringify({ ...payload, stream: true });
+    const req = http.request(
+      { ...target, path: urlPath, method: "POST", headers: { authorization: `Bearer ${key}`, "content-type": "application/json", "content-length": Buffer.byteLength(body) } },
+      (res) => {
+        res.setEncoding("utf8");
+        const sse = res.statusCode === 200 && /event-stream/.test(String(res.headers["content-type"] ?? ""));
+        const parts = assemble();
+        let data = "";
+        let buf = "";
+        res.on("data", (c) => {
+          if (!sse) return void (data += c);
+          buf += c;
+          let nl;
+          while ((nl = buf.indexOf("\n")) >= 0) {
+            const line = buf.slice(0, nl).trim();
+            buf = buf.slice(nl + 1);
+            if (!line.startsWith("data:")) continue;
+            const v = line.slice(5).trim();
+            if (!v || v === "[DONE]") continue;
+            try { parts.chunk(JSON.parse(v), onText); } catch { /* a line that isn't JSON: skip it */ }
+          }
+        });
+        res.on("end", () => {
+          if (sse) return resolve({ status: 200, body: parts.done(), headers: res.headers });
           let parsed = data;
           try { parsed = JSON.parse(data); } catch { /* not JSON: keep the text */ }
           resolve({ status: res.statusCode, body: parsed, headers: res.headers });
@@ -213,17 +310,76 @@ const system = [
   "Work step by step, check your results (run the tests), and finish with a short summary of what you did.",
   skills.length && `Skills you have. When a task matches one, read its file with read_file first and follow it:\n${skills.map((k) => `- ${k.name}: ${k.description} (${k.file})`).join("\n")}`,
   role && `Your role: ${role}`,
+  projectInstructions(WORK, true),
 ].filter(Boolean).join("\n");
 
 fs.mkdirSync(STATE, { recursive: true });
 const historyFile = path.join(STATE, "openai-messages.json");
 let messages = [{ role: "system", content: system }];
+let saved = [];
 try {
   // After a restart, carry on the same conversation.
-  const saved = JSON.parse(fs.readFileSync(historyFile, "utf8"));
-  if (Array.isArray(saved) && saved.length) messages = [{ role: "system", content: system }, ...saved.filter((m) => m.role !== "system")];
+  const s = JSON.parse(fs.readFileSync(historyFile, "utf8"));
+  if (Array.isArray(s)) saved = s.filter((m) => m.role !== "system");
 } catch { /* first run */ }
-const save = () => { try { fs.writeFileSync(historyFile, JSON.stringify(messages.slice(1))); } catch { /* best effort */ } };
+// KALYPSO's copy of the conversation wins (#128): it survives the sandbox, and another runtime or
+// model may have added to it. The local file is the fallback when KALYPSO can't be reached.
+const store = await openSession(AGENT_ID, "openai");
+const kept = toOpenAI(store.view);
+if (kept.length) messages.push(...kept);
+else {
+  messages.push(...saved);
+  // A conversation from before KALYPSO kept sessions: hand it over once.
+  if (saved.length) store.record(saved.map((m) => fromOpenAI(m, MODEL)));
+}
+let synced = messages.length;
+
+// Context management (#127): the window, the two thresholds, and the last prompt's real size.
+const WINDOW = windowFor(PROVIDER, MODEL);
+const LIMITS = thresholds(WINDOW);
+let promptTokens = 0;
+
+/** Before each model call: clear old tool output, then summarize, when the prompt gets too big. */
+async function manageContext() {
+  let used = Math.max(promptTokens, estimate(messages));
+  if (used < LIMITS.clearAt) return;
+  const c = clearToolResults(messages);
+  // Clearing rewrites the cached prefix: only worth it when it frees a good share.
+  if (c.cleared && c.freed >= Math.max(5_000, used * 0.1)) {
+    messages = c.messages;
+    used = Math.max(0, used - c.freed);
+    promptTokens = 0;
+    emit({ t: "status", text: `Cleared ${c.cleared} old tool result${c.cleared === 1 ? "" : "s"} to stay within the context (about ${kTokens(c.freed)} tokens freed; KALYPSO keeps the full history)` });
+  }
+  if (used < LIMITS.compactAt) return;
+  const start = tailStart(messages);
+  if (start < 0) return;
+  save();
+  emit({ t: "status", text: `Summarizing the conversation to carry on (about ${kTokens(used)} tokens of ${kTokens(WINDOW)})` });
+  let res;
+  try {
+    res = await complete({ model: MODEL, messages: [...messages.slice(0, start), { role: "user", content: SUMMARY_PROMPT }], ...effortParams() });
+  } catch (e) {
+    return emit({ t: "status", text: `Couldn't summarize (${e.message}); carrying on as it is` });
+  }
+  const summary = res.status === 200 ? res.body?.choices?.[0]?.message?.content?.trim() : "";
+  if (!summary) return emit({ t: "status", text: `Couldn't summarize (${modelError(res.status, res.body)}); carrying on as it is` });
+  const tail = messages.slice(start);
+  messages = afterSummary(messages[0], summary, tail);
+  shownAt = -1;
+  store.checkpoint(summary, tail.length);
+  synced = messages.length;
+  promptTokens = 0;
+  const now = estimate(messages);
+  emit({ t: "status", text: `Summarized: about ${kTokens(used)} → ${kTokens(now)} tokens. KALYPSO keeps the full history.` });
+  store.record([], { context_tokens: now, context_window: WINDOW });
+}
+
+const save = () => {
+  try { fs.writeFileSync(historyFile, JSON.stringify(messages.slice(1))); } catch { /* best effort */ }
+  store.record(messages.slice(synced).map((m) => fromOpenAI(m, MODEL)), { model: `${PROVIDER}/${MODEL}` });
+  synced = messages.length;
+};
 
 function modelError(status, body) {
   const msg = typeof body === "object" ? body?.error?.message ?? body?.error ?? body?.message ?? JSON.stringify(body) : String(body);
@@ -264,9 +420,21 @@ function waitFor(res, attempt) {
 }
 
 /** One model call, retried through rate limits and passing server errors, saying so in the transcript. */
+// Replies stream in; a provider that refuses streaming gets plain calls from then on.
+let streaming = process.env.KALYPSO_STREAM !== "0";
+async function call(payload) {
+  if (!streaming) return post(`/${PROVIDER}/chat/completions`, payload);
+  const res = await postStream(`/${PROVIDER}/chat/completions`, payload, delta);
+  if (res.status === 400 && /stream/i.test(JSON.stringify(res.body ?? ""))) {
+    streaming = false;
+    return post(`/${PROVIDER}/chat/completions`, payload);
+  }
+  return res;
+}
+
 async function complete(payload) {
   for (let attempt = 1; ; attempt++) {
-    const res = await post(`/${PROVIDER}/chat/completions`, payload);
+    const res = await call(payload);
     if (res.status === 200 || !RETRY.has(res.status) || attempt >= MAX_ATTEMPTS) return res;
     // A little extra, and a little jitter, so parallel agents don't all come back at once.
     const wait = Math.min(MAX_WAIT_MS, Math.ceil(waitFor(res, attempt) + 500 + Math.random() * 1000));
@@ -279,9 +447,12 @@ async function complete(payload) {
 async function work(task) {
   messages.push({ role: "user", content: task });
   let turns = 0;
+  // Set when the model stops on its own, before the turn limit.
+  let finished = false;
   const tokens = { in: 0, out: 0 };
   while (turns < MAX_TURNS) {
     turns++;
+    await manageContext();
     let res;
     try {
       res = await complete({ model: MODEL, messages, tools: toolSpecs, tool_choice: "auto", ...effortParams() });
@@ -298,6 +469,8 @@ async function work(task) {
       shownAt = -1;
     }
     tokens.in += res.body.usage?.prompt_tokens ?? 0;
+    promptTokens = res.body.usage?.prompt_tokens ?? estimate(messages);
+    store.record([], { context_tokens: promptTokens, context_window: WINDOW });
     tokens.out += res.body.usage?.completion_tokens ?? 0;
     const msg = res.body.choices?.[0]?.message;
     if (!msg) {
@@ -308,7 +481,7 @@ async function work(task) {
     messages.push({ role: "assistant", content: msg.content ?? "", ...(msg.tool_calls?.length ? { tool_calls: msg.tool_calls } : {}) });
     if (msg.content?.trim()) emit({ t: "text", text: msg.content.trim() });
     const calls = msg.tool_calls ?? [];
-    if (!calls.length) break;
+    if (!calls.length) { finished = true; break; }
     for (const call of calls) {
       const tool = byName[call.function?.name];
       let args = {};
@@ -345,7 +518,8 @@ async function work(task) {
   }
   save();
   const used = tokens.in || tokens.out ? ` · ${tokens.in.toLocaleString()} in, ${tokens.out.toLocaleString()} out tokens` : "";
-  emit({ t: "result", text: turns >= MAX_TURNS ? `Stopped at the limit of ${MAX_TURNS} turns${used}` : `Done · ${turns} turn${turns === 1 ? "" : "s"}${used}` });
+  // ok:false tells KALYPSO the work isn't finished, so the Board doesn't send it to review.
+  emit({ t: "result", ok: finished, text: finished ? `Done · ${turns} turn${turns === 1 ? "" : "s"}${used}` : `Stopped at its limit of ${MAX_TURNS} turns${used}` });
 }
 
 emit({ t: "ready", text: `${PROVIDER}/${MODEL} · ${TOOLS.length} tools` });
@@ -372,5 +546,6 @@ rl.on("line", (line) => {
 });
 rl.on("close", async () => {
   while (busy || queue.length) await new Promise((r) => setTimeout(r, 200));
+  await store.flush();
   process.exit(0);
 });

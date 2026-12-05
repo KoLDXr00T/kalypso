@@ -36,8 +36,14 @@ use crate::vault::Vault;
 use pricing::Pricing;
 
 pub mod agents;
+pub mod cleanup;
 pub mod git;
+pub mod kx;
+pub mod links;
+pub mod loops;
 pub mod secrets;
+pub mod sessions;
+pub mod tasks;
 pub use secrets::{Grants, SecretGrant};
 use usage::{Format, Meter, Usage};
 
@@ -349,7 +355,17 @@ pub struct Gateway {
     github: OnceLock<crate::github::GitHub>,
     /// The agent supervisor, for the master agent's requests (`agents`).
     pub(crate) agents: OnceLock<Arc<crate::agent::supervisor::Supervisor>>,
+    /// The Board, for the master agent's plans and tasks (`tasks`, #89).
+    pub(crate) board: OnceLock<Arc<crate::task::Board>>,
+    /// Closes what the app window holds open on a sandbox (port forwards, terminals) when
+    /// kalypso stops or deletes it (`kx`, #146).
+    sandbox_gone: OnceLock<SandboxGone>,
+    /// Agents sending the same tool call over and over (#131).
+    loops: loops::LoopGuard,
 }
+
+/// Called with (namespace, sandbox id) after a sandbox is stopped or deleted.
+pub type SandboxGone = Box<dyn Fn(&str, &str) + Send + Sync>;
 
 /// Secrets shorter than this aren't looked for: too likely to match ordinary text.
 const MIN_SECRET: usize = 6;
@@ -416,6 +432,8 @@ pub struct BudgetBlocked {
     pub ns: String,
     pub key_id: String,
     pub reason: String,
+    /// A namespace-wide limit: pause every agent in the namespace.
+    pub namespace: bool,
 }
 
 /// A budget notification for the user.
@@ -454,6 +472,9 @@ impl Gateway {
             rt: OnceLock::new(),
             github: OnceLock::new(),
             agents: OnceLock::new(),
+            board: OnceLock::new(),
+            sandbox_gone: OnceLock::new(),
+            loops: Default::default(),
         })
     }
 
@@ -490,6 +511,20 @@ impl Gateway {
 
     pub fn set_agents(&self, agents: Arc<crate::agent::supervisor::Supervisor>) {
         let _ = self.agents.set(agents);
+    }
+
+    pub fn set_board(&self, board: Arc<crate::task::Board>) {
+        let _ = self.board.set(board);
+    }
+
+    pub fn set_sandbox_gone(&self, f: SandboxGone) {
+        let _ = self.sandbox_gone.set(f);
+    }
+
+    pub(crate) fn sandbox_gone(&self, ns: &str, id: &str) {
+        if let Some(f) = self.sandbox_gone.get() {
+            f(ns, id);
+        }
     }
 
     pub fn set_runtime(&self, rt: crate::sandbox::Runtime) {
@@ -554,10 +589,31 @@ impl Gateway {
             .route("/_kalypso/agents", get(agents::list).post(agents::create))
             .route("/_kalypso/agents/{name}", get(agents::show).delete(agents::remove))
             .route("/_kalypso/agents/{name}/{action}", post(agents::act))
+            .route("/_kalypso/plans", post(tasks::create_plan))
+            .route("/_kalypso/plans/{id}", get(tasks::show_plan))
+            .route("/_kalypso/plans/{id}/tasks", post(tasks::create_task))
+            .route("/_kalypso/plans/{id}/steer", post(tasks::steer_plan))
+            .route("/_kalypso/plans/{id}/stop", post(tasks::stop_plan))
+            .route("/_kalypso/tasks/{id}", get(tasks::show_task))
+            .route("/_kalypso/tasks/{id}/log", get(tasks::task_log))
+            .route("/_kalypso/tasks/{id}/{action}", post(tasks::act))
             .route("/_kalypso/memory", get(agents::memories).post(agents::remember))
+            .route("/_kalypso/memory/recall", get(agents::recall))
             .route("/_kalypso/memory/{id}", post(agents::update_memory).delete(agents::forget_memory))
+            .route("/_kalypso/links", get(links::list))
+            .route("/_kalypso/links/{name}/message", post(links::message))
+            .route("/_kalypso/kx", get(kx::actions))
+            .route("/_kalypso/kx/{action}", post(kx::run))
             .layer(DefaultBodyLimit::max(64 << 10))
             .with_state(self.clone())
+            // A turn's tool results can be large; the session store clips each message.
+            .merge(
+                Router::new()
+                    .route("/_kalypso/sessions/{agent}", get(sessions::load))
+                    .route("/_kalypso/sessions/{agent}/messages", post(sessions::append))
+                    .layer(DefaultBodyLimit::max(16 << 20))
+                    .with_state(self.clone()),
+            )
             .merge(self.router())
     }
 
@@ -732,6 +788,17 @@ async fn policy_check(State(gw): State<Arc<Gateway>>, headers: HeaderMap, body: 
         Ok(c) => c,
         Err(e) => return err(StatusCode::BAD_REQUEST, &format!("expected a tool call: {e}")),
     };
+    // Stuck in a loop (#131): refuse, and pause the agents behind this key.
+    let raw: serde_json::Value = serde_json::from_slice(&body).unwrap_or_default();
+    if let Some(n) = gw.loops.see(&key_id, &raw) {
+        let why = loops::reason(&raw, n);
+        tracing::warn!(ns = %ns, source = %source, "{why}");
+        if let Some(sup) = gw.agents.get().cloned() {
+            let (ns, key_id, why) = (ns.clone(), key_id.clone(), why.clone());
+            tokio::spawn(async move { sup.pause_key(&ns, &key_id, &why).await });
+        }
+        return axum::Json(PolicyDecision { decision: "deny".into(), policy: None, reason: Some(why), warnings: vec![] }).into_response();
+    }
     match decide(&gw, &key_id, &ns, &source, &call, None).await {
         Ok(warnings) => axum::Json(PolicyDecision { decision: "allow".into(), policy: None, reason: None, warnings }).into_response(),
         Err(denied) => axum::Json(denied).into_response(),
@@ -1010,6 +1077,13 @@ async fn proxy(State(gw): State<Arc<Gateway>>, req: Request) -> Response {
                 tracing::debug!(ns = %ns, to = %to, "budget downgrade waits for the next conversation");
             }
         }
+        // Tool output cleanup (#131): tidy tool results before they reach the model.
+        let settings = cleanup::settings(&gw.db, &ns);
+        let saved = cleanup::clean_request(&mut json, &settings);
+        if saved.total() > 0 {
+            cleanup::record(&gw.db, &ns, &saved);
+            changed = true;
+        }
         // Chat Completions streams only report usage when asked to.
         if stream && format == Format::OpenAi && rest.ends_with("chat/completions") {
             json["stream_options"]["include_usage"] = serde_json::Value::Bool(true);
@@ -1046,7 +1120,12 @@ async fn proxy(State(gw): State<Arc<Gateway>>, req: Request) -> Response {
 
     let call = Call { gw: gw.clone(), key_id, ns, source, provider: provider.to_string(), model, stream, started: Instant::now() };
     if let Some(msg) = decision.block {
-        let _ = gw.blocks.send(BudgetBlocked { ns: call.ns.clone(), key_id: call.key_id.clone(), reason: msg.clone() });
+        let _ = gw.blocks.send(BudgetBlocked {
+            ns: call.ns.clone(),
+            key_id: call.key_id.clone(),
+            reason: msg.clone(),
+            namespace: decision.block_namespace,
+        });
         call.finish(402, None, None);
         return fail(format, StatusCode::PAYMENT_REQUIRED, &msg);
     }
