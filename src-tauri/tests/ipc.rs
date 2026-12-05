@@ -35,6 +35,7 @@ fn app() -> WebviewWindow<tauri::test::MockRuntime> {
         agents,
         board,
         github: Default::default(),
+        gitlab: Default::default(),
     });
     WebviewWindowBuilder::new(&app, "main", Default::default()).build().unwrap()
 }

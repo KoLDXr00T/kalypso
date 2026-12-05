@@ -6,6 +6,8 @@ import type { BackupInfo } from "./bindings/BackupInfo";
 import type { DataInfo } from "./bindings/DataInfo";
 import type { PruneReport } from "./bindings/PruneReport";
 import type { GhInfo } from "./bindings/GhInfo";
+import type { GitLabAccount } from "./bindings/GitLabAccount";
+import type { GitLabProject } from "./bindings/GitLabProject";
 import type { Account } from "./bindings/Account";
 import type { DeviceStart } from "./bindings/DeviceStart";
 import type { DevicePoll } from "./bindings/DevicePoll";
@@ -99,6 +101,13 @@ export const api = {
   ghAccountRemove: (id: string) => invoke<void>("gh_account_remove", { id }),
   ghAccountCheck: (id: string) => invoke<Account>("gh_account_check", { id }),
   ghRepos: (ns: string, query: string) => invoke<GhRepo[]>("gh_repos", { ns, query }),
+  glAccounts: () => invoke<GitLabAccount[]>("gl_accounts"),
+  glConnect: (host: string, label: string, token: string, namespaces: string[], replace?: string) => invoke<GitLabAccount>("gl_connect", { host, label, token, namespaces, replace: replace ?? null }),
+  glAccountRename: (id: string, label: string) => invoke<GitLabAccount>("gl_account_rename", { id, label }),
+  glAccountNamespaces: (id: string, namespaces: string[]) => invoke<GitLabAccount>("gl_account_namespaces", { id, namespaces }),
+  glAccountRemove: (id: string) => invoke<void>("gl_account_remove", { id }),
+  glAccountCheck: (id: string) => invoke<GitLabAccount>("gl_account_check", { id }),
+  glProjects: (ns: string, accountId: string, query: string) => invoke<GitLabProject[]>("gl_projects", { ns, accountId, query }),
   agentPullRequests: (ns: string, id: string) => invoke<PullRequest[]>("agent_pull_requests", { ns, id }),
   setupEngine: () => invoke<EngineStatus>("setup_engine"),
   setupKeyCheck: (ns: string) => invoke<KeyCheck>("setup_key_check", { ns }),

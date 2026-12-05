@@ -323,7 +323,7 @@ pub fn spawn_changes(app: AppHandle) {
                 if crate::changes::followed(&state.db, &n.id).map(|f| f.is_empty()).unwrap_or(true) {
                     continue;
                 }
-                crate::changes::sync_ns(&state.db, &state.vault, &state.github, &n.id).await;
+                crate::changes::sync_ns(&state.db, &state.vault, &state.github, &state.gitlab, &n.id).await;
                 let _ = app.emit(CHANGES_SYNCED, &n.id);
             }
             tokio::time::sleep(crate::changes::POLL).await;

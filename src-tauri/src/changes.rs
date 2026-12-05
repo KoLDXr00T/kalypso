@@ -1,8 +1,10 @@
-//! Changes (#29): real commits, pull requests and CI from GitHub, for the Changes page and the
-//! contribution graph on Today.
+//! Changes (#29): real commits, pull requests and CI from GitHub and GitLab, for the Changes page
+//! and the contribution graph on Today.
 //!
 //! - **What is followed:** every repository linked to an agent in the namespace, plus any the user
-//!   adds, each read with its GitHub account's token. Rows belong to the namespace.
+//!   adds, each read with its GitHub or GitLab account's token. Rows belong to the namespace. A
+//!   GitLab project is keyed by its instance and path (gitlab.com/group/project), a GitHub one by
+//!   owner/name, so the two never collide.
 //! - **Sync, every 60 s:** the default branch's commits (a year on the first sync, then only what
 //!   is new), commits on `agent/*` branches that aren't on the default branch yet, and the latest
 //!   pull requests with their CI and review state (checked for open ones).
@@ -11,6 +13,8 @@
 //!   is only on an `agent/<name>/` branch. A pull request is an agent's when its head is such a
 //!   branch. Everything else is a person's.
 //! - **Diffs on demand:** a commit's files and line counts are fetched when it is opened.
+//! - **Polling, not webhooks:** a desktop app has no public address for GitHub or GitLab to call;
+//!   webhooks wait for the relay (#32).
 
 use std::collections::BTreeMap;
 
@@ -20,6 +24,7 @@ use ts_rs::TS;
 
 use crate::error::{KalypsoError, Result};
 use crate::github::{GhError, GitHub};
+use crate::gitlab::{enc, GitLab, GlError};
 use crate::store::Db;
 use crate::vault::Vault;
 
@@ -56,6 +61,8 @@ pub struct FollowedRepo {
     pub account_id: String,
     /// "agent" (linked to an agent here) or "you" (added on the Changes page).
     pub source: String,
+    /// "github" or "gitlab".
+    pub provider: String,
     pub default_branch: Option<String>,
     pub synced_at: Option<String>,
     pub error: Option<String>,
@@ -64,12 +71,14 @@ pub struct FollowedRepo {
 pub fn followed(db: &Db, ns: &str) -> Result<Vec<FollowedRepo>> {
     db.with(|c| {
         let mut st = c.prepare(
-            "SELECT r.repo, r.account_id, r.source, s.default_branch, s.synced_at, s.error FROM (
-               SELECT repo, MIN(repo_account) AS account_id, 'agent' AS source FROM agents
+            "SELECT r.repo, r.account_id, r.source, r.provider, s.default_branch, s.synced_at, s.error FROM (
+               SELECT repo, MIN(repo_account) AS account_id, 'agent' AS source, 'github' AS provider FROM agents
                 WHERE ns = ?1 AND repo IS NOT NULL AND repo_account IS NOT NULL GROUP BY repo
                UNION ALL
-               SELECT repo, account_id, 'you' FROM ns_repos WHERE ns = ?1
+               SELECT repo, account_id, 'you', 'github' FROM ns_repos WHERE ns = ?1
                  AND repo NOT IN (SELECT repo FROM agents WHERE ns = ?1 AND repo IS NOT NULL AND repo_account IS NOT NULL)
+               UNION ALL
+               SELECT repo, account_id, 'you', 'gitlab' FROM ns_gitlab_repos WHERE ns = ?1
              ) r LEFT JOIN git_sync s ON s.ns = ?1 AND s.repo = r.repo ORDER BY r.repo",
         )?;
         let rows = st
@@ -78,9 +87,10 @@ pub fn followed(db: &Db, ns: &str) -> Result<Vec<FollowedRepo>> {
                     repo: r.get(0)?,
                     account_id: r.get(1)?,
                     source: r.get(2)?,
-                    default_branch: r.get(3)?,
-                    synced_at: r.get(4)?,
-                    error: r.get(5)?,
+                    provider: r.get(3)?,
+                    default_branch: r.get(4)?,
+                    synced_at: r.get(5)?,
+                    error: r.get(6)?,
                 })
             })?
             .collect::<rusqlite::Result<Vec<_>>>()?;
@@ -93,9 +103,30 @@ fn valid_repo(repo: &str) -> bool {
     matches!(repo.split_once('/'), Some((o, n)) if ok(o) && ok(n))
 }
 
-/// Follow a repository with one of the namespace's GitHub accounts.
+/// A GitLab project path: group/…/project, two levels or more.
+fn valid_project(path: &str) -> bool {
+    let parts: Vec<&str> = path.split('/').collect();
+    parts.len() >= 2
+        && parts
+            .iter()
+            .all(|p| !p.is_empty() && !p.starts_with('.') && p.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.')))
+}
+
+/// Follow a repository with one of the namespace's GitHub or GitLab accounts. A GitLab project is
+/// given by its path (group/project); it's stored under its instance (gitlab.com/group/project).
 pub fn follow(db: &Db, ns: &str, repo: &str, account_id: &str) -> Result<()> {
-    let repo = repo.trim();
+    let repo = repo.trim().trim_matches('/');
+    if let Some(a) = crate::gitlab::for_ns(db, ns)?.into_iter().find(|a| a.id == account_id) {
+        if !valid_project(repo) {
+            return Err(KalypsoError::Invalid("give the project as group/name".into()));
+        }
+        let key = format!("{}/{repo}", crate::gitlab::host_key(&a.host));
+        db.with(|c| {
+            c.execute("INSERT OR REPLACE INTO ns_gitlab_repos (ns, repo, account_id) VALUES (?1, ?2, ?3)", (ns, &key, account_id))?;
+            Ok(())
+        })?;
+        return db.audit(Some(ns), "user", "changes.follow", &key);
+    }
     if !valid_repo(repo) {
         return Err(KalypsoError::Invalid("give the repository as owner/name".into()));
     }
@@ -113,7 +144,8 @@ pub fn follow(db: &Db, ns: &str, repo: &str, account_id: &str) -> Result<()> {
 pub fn unfollow(db: &Db, ns: &str, repo: &str) -> Result<()> {
     db.with(|c| {
         let tx = c.unchecked_transaction()?;
-        let n = tx.execute("DELETE FROM ns_repos WHERE ns = ?1 AND repo = ?2", (ns, repo))?;
+        let n = tx.execute("DELETE FROM ns_repos WHERE ns = ?1 AND repo = ?2", (ns, repo))?
+            + tx.execute("DELETE FROM ns_gitlab_repos WHERE ns = ?1 AND repo = ?2", (ns, repo))?;
         if n == 0 {
             return Err(KalypsoError::NotFound(format!("{repo} isn't followed here, or it's linked to an agent")));
         }
@@ -239,11 +271,7 @@ pub async fn sync_repo(db: &Db, hub: &GitHub, token: &str, ns: &str, repo: &str)
     if default.is_empty() {
         return Err(KalypsoError::Invalid(format!("GitHub didn't say {repo}'s default branch")));
     }
-    let newest: Option<String> = db.with(|c| {
-        Ok(c.query_row("SELECT MAX(ts) FROM git_commits WHERE ns = ?1 AND repo = ?2 AND branch = ?3", (ns, repo, &default), |r| r.get(0))?)
-    })?;
-    let since =
-        newest.unwrap_or_else(|| (chrono::Utc::now() - chrono::Duration::days(HISTORY_DAYS)).format("%Y-%m-%dT%H:%M:%SZ").to_string());
+    let since = since_for(db, ns, repo, &default)?;
     let mut out = Synced::default();
 
     // The default branch, newest first, a page at a time.
@@ -294,43 +322,216 @@ pub async fn sync_repo(db: &Db, hub: &GitHub, token: &str, ns: &str, repo: &str)
         } else {
             ("none", "waiting")
         };
-        db.with(|c| {
-            c.execute(
-                "INSERT INTO git_pulls (ns, repo, number, title, author, agent, branch, head_sha, state, draft, ci, review, html_url, updated_at)
-                 VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14)
-                 ON CONFLICT (ns, repo, number) DO UPDATE SET title = excluded.title, agent = excluded.agent, branch = excluded.branch,
-                   head_sha = excluded.head_sha, state = excluded.state, draft = excluded.draft, ci = excluded.ci, review = excluded.review,
-                   html_url = excluded.html_url, updated_at = excluded.updated_at",
-                rusqlite::params![
-                    ns,
-                    repo,
-                    number as i64,
-                    s(p, "/title"),
-                    s(p, "/user/login"),
-                    branch_agent(&head),
-                    head,
-                    sha,
-                    state,
-                    p.get("draft").and_then(Value::as_bool).unwrap_or(false),
-                    ci,
-                    review,
-                    s(p, "/html_url"),
-                    s(p, "/updated_at")
-                ],
-            )?;
-            Ok(())
-        })?;
+        let pull = Pull {
+            number,
+            title: s(p, "/title"),
+            author: s(p, "/user/login"),
+            branch: &head,
+            sha: &sha,
+            state,
+            draft: p.get("draft").and_then(Value::as_bool).unwrap_or(false),
+            ci,
+            review,
+            url: s(p, "/html_url"),
+            updated_at: s(p, "/updated_at"),
+        };
+        store_pull(db, ns, repo, &pull)?;
         out.pulls += 1;
     }
+    synced(db, ns, repo, &default)?;
+    Ok(out)
+}
 
+/// A pull (or merge) request as stored.
+struct Pull<'a> {
+    number: u64,
+    title: &'a str,
+    author: &'a str,
+    branch: &'a str,
+    sha: &'a str,
+    state: &'a str,
+    draft: bool,
+    ci: &'a str,
+    review: &'a str,
+    url: &'a str,
+    updated_at: &'a str,
+}
+
+fn store_pull(db: &Db, ns: &str, repo: &str, p: &Pull) -> Result<()> {
+    db.with(|c| {
+        c.execute(
+            "INSERT INTO git_pulls (ns, repo, number, title, author, agent, branch, head_sha, state, draft, ci, review, html_url, updated_at)
+             VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14)
+             ON CONFLICT (ns, repo, number) DO UPDATE SET title = excluded.title, agent = excluded.agent, branch = excluded.branch,
+               head_sha = excluded.head_sha, state = excluded.state, draft = excluded.draft, ci = excluded.ci, review = excluded.review,
+               html_url = excluded.html_url, updated_at = excluded.updated_at",
+            rusqlite::params![
+                ns,
+                repo,
+                p.number as i64,
+                p.title,
+                p.author,
+                branch_agent(p.branch),
+                p.branch,
+                p.sha,
+                p.state,
+                p.draft,
+                p.ci,
+                p.review,
+                p.url,
+                p.updated_at
+            ],
+        )?;
+        Ok(())
+    })
+}
+
+fn synced(db: &Db, ns: &str, repo: &str, default: &str) -> Result<()> {
     db.with(|c| {
         c.execute(
             "INSERT INTO git_sync (ns, repo, default_branch, synced_at, error) VALUES (?1, ?2, ?3, CURRENT_TIMESTAMP, NULL)
              ON CONFLICT (ns, repo) DO UPDATE SET default_branch = excluded.default_branch, synced_at = excluded.synced_at, error = NULL",
-            (ns, repo, &default),
+            (ns, repo, default),
         )?;
         Ok(())
+    })
+}
+
+fn since_for(db: &Db, ns: &str, repo: &str, branch: &str) -> Result<String> {
+    let newest: Option<String> = db.with(|c| {
+        Ok(c.query_row("SELECT MAX(ts) FROM git_commits WHERE ns = ?1 AND repo = ?2 AND branch = ?3", (ns, repo, branch), |r| r.get(0))?)
     })?;
+    Ok(newest.unwrap_or_else(|| (chrono::Utc::now() - chrono::Duration::days(HISTORY_DAYS)).format("%Y-%m-%dT%H:%M:%SZ").to_string()))
+}
+
+// ---------- GitLab ----------
+
+fn gl(e: GlError) -> KalypsoError {
+    e.into()
+}
+
+/// The project path inside a followed GitLab key (gitlab.com/group/project → group/project).
+fn project_of(repo: &str) -> &str {
+    repo.split_once('/').map(|(_, p)| p).unwrap_or(repo)
+}
+
+fn gl_row(c: &Value, branch: &str, on_agent_branch: bool) -> Row {
+    let message = s(c, "/message").to_string();
+    let (agent, via) = match trailer_agent(&message) {
+        Some(a) => (Some(a), Some("trailer")),
+        None if on_agent_branch => (branch_agent(branch), Some("branch")),
+        None => (None, None),
+    };
+    Row {
+        sha: s(c, "/id").to_string(),
+        message,
+        author: s(c, "/author_name").to_string(),
+        agent,
+        via,
+        branch: branch.to_string(),
+        ts: s(c, "/authored_date").to_string(),
+        html_url: s(c, "/web_url").to_string(),
+    }
+}
+
+/// CI from a merge request's head pipeline.
+fn gl_ci(mr: &Value) -> &'static str {
+    match s(mr, "/head_pipeline/status") {
+        "" => "none",
+        "success" | "skipped" => "passing",
+        "failed" | "canceled" => "failing",
+        _ => "pending",
+    }
+}
+
+/// Review state: changes requested beats approved beats waiting.
+fn gl_review(mr: &Value, approvals: &Value) -> &'static str {
+    if s(mr, "/detailed_merge_status") == "requested_changes" {
+        "changes"
+    } else if approvals.get("approved_by").and_then(Value::as_array).is_some_and(|a| !a.is_empty()) {
+        "approved"
+    } else {
+        "waiting"
+    }
+}
+
+/// Read one GitLab project into the namespace's tables, the same way as a GitHub repository.
+pub async fn sync_gitlab_repo(db: &Db, gl_api: &GitLab, host: &str, token: &str, ns: &str, repo: &str) -> Result<Synced> {
+    let id = enc(project_of(repo));
+    let info: Value = gl_api.get_json(host, token, &format!("/projects/{id}")).await.map_err(gl)?;
+    let default = s(&info, "/default_branch").to_string();
+    if default.is_empty() {
+        return Err(KalypsoError::Invalid(format!("GitLab didn't say {repo}'s default branch (is it empty?)")));
+    }
+    let since = since_for(db, ns, repo, &default)?;
+    let mut out = Synced::default();
+
+    for page in 1..=PAGES {
+        let list: Vec<Value> = gl_api
+            .get_json(
+                host,
+                token,
+                &format!("/projects/{id}/repository/commits?ref_name={}&since={since}&per_page=100&page={page}", enc(&default)),
+            )
+            .await
+            .map_err(gl)?;
+        let rows: Vec<Row> = list.iter().map(|c| gl_row(c, &default, false)).collect();
+        out.commits += store(db, ns, repo, &rows, true)?;
+        if list.len() < 100 {
+            break;
+        }
+    }
+
+    let branches: Vec<Value> =
+        gl_api.get_json(host, token, &format!("/projects/{id}/repository/branches?search=%5Eagent%2F&per_page=100")).await.map_err(gl)?;
+    for b in branches.iter().map(|b| s(b, "/name")).filter(|n| n.starts_with("agent/")).take(AGENT_BRANCHES) {
+        let cmp: Value =
+            match gl_api.get_json(host, token, &format!("/projects/{id}/repository/compare?from={}&to={}", enc(&default), enc(b))).await {
+                Ok(v) => v,
+                Err(GlError::Unauthorized) => return Err(gl(GlError::Unauthorized)),
+                Err(_) => continue,
+            };
+        let rows: Vec<Row> = cmp.get("commits").and_then(Value::as_array).into_iter().flatten().map(|c| gl_row(c, b, true)).collect();
+        out.commits += store(db, ns, repo, &rows, false)?;
+    }
+
+    let mrs: Vec<Value> = gl_api
+        .get_json(host, token, &format!("/projects/{id}/merge_requests?state=all&order_by=updated_at&sort=desc&per_page={PULLS}"))
+        .await
+        .map_err(gl)?;
+    for m in &mrs {
+        let iid = m.get("iid").and_then(Value::as_u64).unwrap_or(0);
+        let state = match s(m, "/state") {
+            "merged" => "merged",
+            "closed" | "locked" => "closed",
+            _ => "open",
+        };
+        let (ci, review) = if state == "open" {
+            // The list leaves out the pipeline; the single request has it.
+            let full: Value = gl_api.get_json(host, token, &format!("/projects/{id}/merge_requests/{iid}")).await.unwrap_or(Value::Null);
+            let approvals: Value =
+                gl_api.get_json(host, token, &format!("/projects/{id}/merge_requests/{iid}/approvals")).await.unwrap_or(Value::Null);
+            (gl_ci(&full), gl_review(&full, &approvals))
+        } else {
+            ("none", "waiting")
+        };
+        let pull = Pull {
+            number: iid,
+            title: s(m, "/title"),
+            author: s(m, "/author/username"),
+            branch: s(m, "/source_branch"),
+            sha: s(m, "/sha"),
+            state,
+            draft: m.get("draft").and_then(Value::as_bool).unwrap_or(false),
+            ci,
+            review,
+            url: s(m, "/web_url"),
+            updated_at: s(m, "/updated_at"),
+        };
+        store_pull(db, ns, repo, &pull)?;
+        out.pulls += 1;
+    }
+    synced(db, ns, repo, &default)?;
     Ok(out)
 }
 
@@ -345,8 +546,21 @@ fn failed(db: &Db, ns: &str, repo: &str, e: &str) {
 }
 
 /// Sync every repository the namespace follows. Errors are kept per repository, for the page.
-pub async fn sync_ns(db: &Db, vault: &Vault, hub: &GitHub, ns: &str) {
+pub async fn sync_ns(db: &Db, vault: &Vault, hub: &GitHub, gl_api: &GitLab, ns: &str) {
     for f in followed(db, ns).unwrap_or_default() {
+        if f.provider == "gitlab" {
+            let r = match crate::gitlab::token(db, vault, &f.account_id) {
+                Ok((host, tok)) => sync_gitlab_repo(db, gl_api, &host, &tok, ns, &f.repo).await,
+                Err(e) => Err(e),
+            };
+            if let Err(e) = r {
+                if e.to_string().contains("no longer accepts") {
+                    crate::gitlab::mark_reconnect(db, &f.account_id, "GitLab no longer accepts the token.");
+                }
+                failed(db, ns, &f.repo, &e.to_string());
+            }
+            continue;
+        }
         let token = match crate::github::token(db, vault, hub, &f.account_id).await {
             Ok(t) => t,
             Err(e) => {
@@ -496,11 +710,22 @@ pub struct ChangedFile {
 }
 
 /// A commit's files and line counts, fetched when it is opened; the counts are kept.
-pub async fn commit_files(db: &Db, vault: &Vault, hub: &GitHub, ns: &str, repo: &str, sha: &str) -> Result<Vec<ChangedFile>> {
+pub async fn commit_files(
+    db: &Db,
+    vault: &Vault,
+    hub: &GitHub,
+    gl_api: &GitLab,
+    ns: &str,
+    repo: &str,
+    sha: &str,
+) -> Result<Vec<ChangedFile>> {
     let f = followed(db, ns)?
         .into_iter()
         .find(|f| f.repo == repo)
         .ok_or_else(|| KalypsoError::NotFound(format!("{repo} isn't followed here")))?;
+    if f.provider == "gitlab" {
+        return gitlab_commit_files(db, vault, gl_api, ns, &f, sha).await;
+    }
     let token = crate::github::token(db, vault, hub, &f.account_id).await?;
     let c: Value = hub.get_json(&token, &format!("/repos/{repo}/commits/{sha}")).await.map_err(gh)?;
     let files: Vec<ChangedFile> = c
@@ -521,6 +746,51 @@ pub async fn commit_files(db: &Db, vault: &Vault, hub: &GitHub, ns: &str, repo: 
         conn.execute(
             "UPDATE git_commits SET additions = ?4, deletions = ?5 WHERE ns = ?1 AND repo = ?2 AND sha = ?3",
             rusqlite::params![ns, repo, sha, add, del],
+        )?;
+        Ok(())
+    })?;
+    Ok(files)
+}
+
+async fn gitlab_commit_files(db: &Db, vault: &Vault, gl_api: &GitLab, ns: &str, f: &FollowedRepo, sha: &str) -> Result<Vec<ChangedFile>> {
+    if !sha.chars().all(|c| c.is_ascii_hexdigit()) {
+        return Err(KalypsoError::Invalid("not a commit id".into()));
+    }
+    let (host, tok) = crate::gitlab::token(db, vault, &f.account_id)?;
+    let id = enc(project_of(&f.repo));
+    let diffs: Vec<Value> =
+        gl_api.get_json(&host, &tok, &format!("/projects/{id}/repository/commits/{sha}/diff?per_page=100")).await.map_err(gl)?;
+    // GitLab sends the diff but not line counts; count them from it.
+    let count = |patch: &str, sign: char| {
+        patch.lines().filter(|l| l.starts_with(sign) && !l.starts_with(&format!("{sign}{sign}{sign}"))).count() as u32
+    };
+    let files: Vec<ChangedFile> = diffs
+        .iter()
+        .map(|d| {
+            let patch = d.get("diff").and_then(Value::as_str).filter(|p| !p.is_empty()).map(str::to_string);
+            let status = if d.get("new_file").and_then(Value::as_bool) == Some(true) {
+                "added"
+            } else if d.get("deleted_file").and_then(Value::as_bool) == Some(true) {
+                "removed"
+            } else if d.get("renamed_file").and_then(Value::as_bool) == Some(true) {
+                "renamed"
+            } else {
+                "modified"
+            };
+            ChangedFile {
+                filename: s(d, "/new_path").to_string(),
+                status: status.to_string(),
+                additions: patch.as_deref().map(|p| count(p, '+')).unwrap_or(0),
+                deletions: patch.as_deref().map(|p| count(p, '-')).unwrap_or(0),
+                patch,
+            }
+        })
+        .collect();
+    let (add, del) = (files.iter().map(|f| f.additions as i64).sum::<i64>(), files.iter().map(|f| f.deletions as i64).sum::<i64>());
+    db.with(|conn| {
+        conn.execute(
+            "UPDATE git_commits SET additions = ?4, deletions = ?5 WHERE ns = ?1 AND repo = ?2 AND sha = ?3",
+            rusqlite::params![ns, f.repo, sha, add, del],
         )?;
         Ok(())
     })?;
@@ -623,6 +893,116 @@ mod tests {
         sync_repo(&db, &hub, "t", "work", "acme/web").await.unwrap();
         assert_eq!(overview(&db, "work", 14).unwrap().commits.len(), 3);
         assert!(overview(&db, "lab", 14).unwrap().commits.is_empty());
+    }
+
+    /// The same story on a small GitLab: a person's and an agent's commit on main, an agent
+    /// branch one commit ahead, and an open merge request from it with a failed pipeline.
+    async fn fake_gitlab() -> String {
+        let now = chrono::Utc::now();
+        let at = |d: i64| (now - chrono::Duration::days(d)).format("%Y-%m-%dT%H:%M:%S.000+00:00").to_string();
+        let commit = |sha: &str, msg: &str, name: &str, d: i64| json!({"id": sha, "message": msg, "author_name": name, "authored_date": at(d), "web_url": format!("https://gitlab.com/acme/web/-/commit/{sha}")});
+        let main = vec![commit("d1", "Fix the README", "Ana", 3), commit("d2", "Retry webhooks\n\nKALYPSO-Agent: scout", "kalypso", 2)];
+        let ahead = json!({"commits": [commit("d3", "Add rate limiting", "kalypso", 1)]});
+        let mr = json!({"iid": 4, "title": "Add rate limiting", "author": {"username": "kalypso"}, "state": "opened", "draft": false,
+                        "source_branch": "agent/coder/rate-limit", "sha": "d3", "web_url": "https://gitlab.com/acme/web/-/merge_requests/4",
+                        "updated_at": "2026-12-04T10:00:00Z"});
+        let (mr1, mr2) = (mr.clone(), mr);
+        let app = axum::Router::new()
+            .route("/api/v4/projects/{id}", get(|| async { Json(json!({"default_branch": "main"})) }))
+            .route(
+                "/api/v4/projects/{id}/repository/commits",
+                get(move || {
+                    let m = main.clone();
+                    async move { Json(Value::Array(m)) }
+                }),
+            )
+            .route("/api/v4/projects/{id}/repository/branches", get(|| async { Json(json!([{"name":"agent/coder/rate-limit"}])) }))
+            .route(
+                "/api/v4/projects/{id}/repository/compare",
+                get(move || {
+                    let a = ahead.clone();
+                    async move { Json(a) }
+                }),
+            )
+            .route(
+                "/api/v4/projects/{id}/merge_requests",
+                get(move || {
+                    let m = mr1.clone();
+                    async move { Json(json!([m])) }
+                }),
+            )
+            .route(
+                "/api/v4/projects/{id}/merge_requests/{iid}",
+                get(move || {
+                    let mut m = mr2.clone();
+                    m["head_pipeline"] = json!({"status": "failed"});
+                    async move { Json(m) }
+                }),
+            )
+            .route(
+                "/api/v4/projects/{id}/merge_requests/{iid}/approvals",
+                get(|| async { Json(json!({"approved_by": [{"user": {"username": "bo"}}]})) }),
+            )
+            .route(
+                "/api/v4/projects/{id}/repository/commits/{sha}/diff",
+                get(|| async {
+                    Json(json!([{"new_path": "src/limit.rs", "new_file": true, "diff": "@@ -0,0 +1,2 @@\n+fn a() {}\n+fn b() {}\n"}]))
+                }),
+            );
+        let l = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = format!("http://{}", l.local_addr().unwrap());
+        tokio::spawn(async move { axum::serve(l, app).await.unwrap() });
+        addr
+    }
+
+    #[tokio::test]
+    async fn a_gitlab_project_syncs_like_a_github_repository() {
+        let db = Db::open_in_memory().unwrap();
+        db.with(|c| Ok(c.execute_batch("INSERT INTO namespaces (id, name) VALUES ('work','work');")?)).unwrap();
+        let host = fake_gitlab().await;
+        let api = GitLab::default();
+        let got = sync_gitlab_repo(&db, &api, &host, "t", "work", "gitlab.com/acme/web").await.unwrap();
+        assert_eq!(got, Synced { commits: 3, pulls: 1 });
+
+        let ch = overview(&db, "work", 14).unwrap();
+        let by = |sha: &str| ch.commits.iter().find(|c| c.sha == sha).unwrap().clone();
+        assert_eq!((by("d1").agent, by("d1").author.as_str()), (None, "Ana"));
+        assert_eq!((by("d2").agent.as_deref(), by("d2").via.as_deref()), (Some("scout"), Some("trailer")));
+        assert_eq!((by("d3").agent.as_deref(), by("d3").via.as_deref()), (Some("coder"), Some("branch")));
+        let p = &ch.pulls[0];
+        assert_eq!(
+            (p.number, p.agent.as_deref(), p.state.as_str(), p.ci.as_str(), p.review.as_str()),
+            (4, Some("coder"), "open", "failing", "approved")
+        );
+
+        // A second sync adds nothing.
+        sync_gitlab_repo(&db, &api, &host, "t", "work", "gitlab.com/acme/web").await.unwrap();
+        assert_eq!(overview(&db, "work", 14).unwrap().commits.len(), 3);
+        assert_eq!(gl_review(&json!({"detailed_merge_status": "requested_changes"}), &json!({"approved_by": [{}]})), "changes");
+        assert_eq!(gl_ci(&json!({"head_pipeline": {"status": "running"}})), "pending");
+        assert_eq!(gl_ci(&json!({})), "none");
+    }
+
+    #[test]
+    fn a_gitlab_project_is_followed_under_its_instance() {
+        let db = Db::open_in_memory().unwrap();
+        db.with(|c| {
+            Ok(c.execute_batch(
+                "INSERT INTO namespaces (id, name) VALUES ('work','work'), ('lab','lab');
+                 INSERT INTO gitlab_accounts (id, label, host, login, token, token_nonce) VALUES ('gla-1', 'me', 'https://git.acme.dev', 'me', x'00', x'00');
+                 INSERT INTO ns_gitlab_accounts (ns, account_id) VALUES ('work', 'gla-1');",
+            )?)
+        })
+        .unwrap();
+        assert!(follow(&db, "work", "acme", "gla-1").is_err(), "needs group/project");
+        assert!(follow(&db, "lab", "acme/web", "gla-1").is_err(), "not this namespace's account");
+        follow(&db, "work", "acme/platform/web", "gla-1").unwrap();
+        let f = followed(&db, "work").unwrap();
+        assert_eq!((f[0].repo.as_str(), f[0].provider.as_str(), f[0].source.as_str()), ("git.acme.dev/acme/platform/web", "gitlab", "you"));
+        assert_eq!(project_of(&f[0].repo), "acme/platform/web");
+        // Taking the account away from the namespace stops following its projects.
+        crate::gitlab::set_namespaces(&db, "gla-1", &[]).unwrap();
+        assert!(followed(&db, "work").unwrap().is_empty());
     }
 
     #[test]

@@ -386,7 +386,8 @@ The gateway (§4.5) checks the applicable caps before forwarding each request; w
 - **Who made a commit, without guessing:** an agent's commits carry a `KALYPSO-Agent:` trailer, added by the commit hook in agents' repositories (§4.19a). A commit only on an `agent/<name>/` branch is that agent's too. Everything else is a person's. A pull request is an agent's when its head is an agent branch. A commit first seen on an agent branch keeps its agent once merged.
 - **Diffs** (files, line counts, patches) are fetched when you open a commit, and the counts are kept.
 - **Today's contribution graph** shows the last year's commits per day, split into agents and people, from the same table. Commits are pruned after about 380 days.
-- **Not yet:** GitLab, and webhooks in place of polling.
+- **GitLab** (`src-tauri/src/gitlab.rs`, migration 0032): accounts on gitlab.com or a self-hosted instance (https only), connected in Settings → Account with a personal access token (`read_api`), sealed like GitHub's and chosen per namespace (`ns_gitlab_accounts`). Projects followed on the Changes page are kept in `ns_gitlab_repos` under their instance and path (`gitlab.com/group/project`), so they never collide with a GitHub `owner/name`, and sync into the same tables: merge requests as pull requests, CI from the head pipeline, review from approvals and "changes requested". Taking an account away from a namespace stops following its projects there.
+- **Polling, not webhooks:** a desktop app has no public address for GitHub or GitLab to call. Webhooks wait for the relay (#32).
 
 ### 4.19a GitHub accounts and repository-linked agents (#100)
 - **Accounts** (`github.rs`) belong to the user, not a namespace. Several at once, connected by **Sign in with GitHub** (OAuth device flow; the OAuth App's client ID is public and built in, or set as `github.client_id`) or a **pasted token**.

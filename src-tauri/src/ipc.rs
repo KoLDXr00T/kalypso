@@ -30,6 +30,7 @@ pub struct AppState {
     pub agents: Arc<Supervisor>,
     pub board: Arc<crate::task::Board>,
     pub github: crate::github::GitHub,
+    pub gitlab: crate::gitlab::GitLab,
 }
 
 fn ensure_ns(s: &AppState, ns: &str) -> Result<()> {
@@ -164,6 +165,54 @@ pub async fn gh_account_check(s: State<'_, AppState>, id: String) -> Result<gith
 pub async fn gh_repos(s: State<'_, AppState>, ns: String, query: String) -> Result<Vec<github::Repo>> {
     ensure_ns(&s, &ns)?;
     github::repos(&s.db, &s.vault, &s.github, &ns, &query).await
+}
+
+// ---------- GitLab accounts (#29) ----------
+
+#[tauri::command]
+pub fn gl_accounts(s: State<'_, AppState>) -> Result<Vec<crate::gitlab::Account>> {
+    crate::gitlab::list(&s.db)
+}
+
+/// Connect a GitLab account from a personal access token, or reconnect one (`replace`).
+#[tauri::command]
+pub async fn gl_connect(
+    s: State<'_, AppState>,
+    host: String,
+    label: String,
+    token: String,
+    namespaces: Vec<String>,
+    replace: Option<String>,
+) -> Result<crate::gitlab::Account> {
+    crate::gitlab::connect(&s.db, &s.vault, &s.gitlab, &host, &label, &token, &namespaces, replace.as_deref()).await
+}
+
+#[tauri::command]
+pub fn gl_account_rename(s: State<'_, AppState>, id: String, label: String) -> Result<crate::gitlab::Account> {
+    crate::gitlab::rename(&s.db, &id, &label)
+}
+
+#[tauri::command]
+pub fn gl_account_namespaces(s: State<'_, AppState>, id: String, namespaces: Vec<String>) -> Result<crate::gitlab::Account> {
+    crate::gitlab::set_namespaces(&s.db, &id, &namespaces)?;
+    crate::gitlab::get(&s.db, &id)
+}
+
+#[tauri::command]
+pub fn gl_account_remove(s: State<'_, AppState>, id: String) -> Result<()> {
+    crate::gitlab::remove(&s.db, &id)
+}
+
+#[tauri::command]
+pub async fn gl_account_check(s: State<'_, AppState>, id: String) -> Result<crate::gitlab::Account> {
+    crate::gitlab::check(&s.db, &s.vault, &s.gitlab, &id).await
+}
+
+/// Projects one of the namespace's GitLab accounts is a member of, for the follow picker.
+#[tauri::command]
+pub async fn gl_projects(s: State<'_, AppState>, ns: String, account_id: String, query: String) -> Result<Vec<crate::gitlab::Project>> {
+    ensure_ns(&s, &ns)?;
+    crate::gitlab::projects(&s.db, &s.vault, &s.gitlab, &ns, &account_id, &query).await
 }
 
 /// Pull requests opened from an agent's branch in its linked repository (#100).
@@ -1104,12 +1153,12 @@ pub fn changes_overview(s: State<'_, AppState>, ns: String, days: u32) -> Result
     crate::changes::overview(&s.db, &ns, days.clamp(1, 365))
 }
 
-/// Follow a repository with one of the namespace's GitHub accounts, and read it now.
+/// Follow a repository with one of the namespace's GitHub or GitLab accounts, and read it now.
 #[tauri::command]
 pub async fn changes_follow(s: State<'_, AppState>, ns: String, repo: String, account_id: String) -> Result<crate::changes::Changes> {
     ensure_ns(&s, &ns)?;
     crate::changes::follow(&s.db, &ns, &repo, &account_id)?;
-    crate::changes::sync_ns(&s.db, &s.vault, &s.github, &ns).await;
+    crate::changes::sync_ns(&s.db, &s.vault, &s.github, &s.gitlab, &ns).await;
     crate::changes::overview(&s.db, &ns, 14)
 }
 
@@ -1119,11 +1168,11 @@ pub fn changes_unfollow(s: State<'_, AppState>, ns: String, repo: String) -> Res
     crate::changes::unfollow(&s.db, &ns, &repo)
 }
 
-/// Read every followed repository from GitHub now.
+/// Read every followed repository from GitHub and GitLab now.
 #[tauri::command]
 pub async fn changes_sync(s: State<'_, AppState>, ns: String) -> Result<crate::changes::Changes> {
     ensure_ns(&s, &ns)?;
-    crate::changes::sync_ns(&s.db, &s.vault, &s.github, &ns).await;
+    crate::changes::sync_ns(&s.db, &s.vault, &s.github, &s.gitlab, &ns).await;
     crate::changes::overview(&s.db, &ns, 14)
 }
 
@@ -1136,7 +1185,7 @@ pub async fn changes_commit_files(
     sha: String,
 ) -> Result<Vec<crate::changes::ChangedFile>> {
     ensure_ns(&s, &ns)?;
-    crate::changes::commit_files(&s.db, &s.vault, &s.github, &ns, &repo, &sha).await
+    crate::changes::commit_files(&s.db, &s.vault, &s.github, &s.gitlab, &ns, &repo, &sha).await
 }
 
 /// Memories as a network for the Memory page's graph (#129).

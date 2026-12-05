@@ -5,7 +5,7 @@ describe("Changes from the core", () => {
   it("become the page's commits and open pull requests, agents marked by the core", () => {
     const now = new Date().toISOString();
     const v = toView({
-      repos: [{ repo: "acme/web", account_id: "a1", source: "agent", default_branch: "main", synced_at: now, error: null }],
+      repos: [{ repo: "acme/web", account_id: "a1", source: "agent", provider: "github", default_branch: "main", synced_at: now, error: null }],
       commits: [
         { repo: "acme/web", sha: "abc1234def", title: "Retry webhooks", author: "kalypso-bot", agent: "scout", via: "trailer", branch: "main", ts: now, additions: 4, deletions: 1, html_url: "" },
         { repo: "acme/web", sha: "fff0000", title: "Fix the README", author: "ana", agent: null, via: null, branch: "main", ts: now, additions: null, deletions: null, html_url: "" },

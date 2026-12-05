@@ -1,3 +1,4 @@
+import { GitLabAccounts } from "./GitLabAccounts";
 import { GitHubAccounts } from "./GitHubAccounts";
 import { checkForUpdates } from "../components/UpdateNotice";
 import { openSetup } from "./Setup";
@@ -405,6 +406,7 @@ function Account() {
       </Group>
 
       {isLive() && <GitHubAccounts />}
+      {isLive() && <GitLabAccounts />}
 
       {!local && <Group title="Linked accounts">
         {all.map((prov) => {

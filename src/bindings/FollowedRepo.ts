@@ -4,4 +4,8 @@ export type FollowedRepo = { repo: string, account_id: string,
 /**
  * "agent" (linked to an agent here) or "you" (added on the Changes page).
  */
-source: string, default_branch: string | null, synced_at: string | null, error: string | null, };
+source: string, 
+/**
+ * "github" or "gitlab".
+ */
+provider: string, default_branch: string | null, synced_at: string | null, error: string | null, };

@@ -20,7 +20,7 @@ const ago = (ts: string) => {
 
 /** The core's Changes (#29) in the shapes the Changes page and the graph already use. */
 export function toView(c: ChangesRecord) {
-  const repos: Repo[] = c.repos.map((r) => ({ id: r.repo, ns: "", name: r.repo, host: "github", defaultBranch: r.default_branch ?? "" }));
+  const repos: Repo[] = c.repos.map((r) => ({ id: r.repo, ns: "", name: r.repo, host: r.provider === "gitlab" ? "gitlab" : "github", defaultBranch: r.default_branch ?? "" }));
   const commits: Commit[] = c.commits.map((x) => ({
     sha: x.sha, repoId: x.repo, message: x.title, author: x.agent ?? x.author, isAgent: !!x.agent, branch: x.branch,
     additions: x.additions ?? 0, deletions: x.deletions ?? 0, ...when(x.ts), diff: "",

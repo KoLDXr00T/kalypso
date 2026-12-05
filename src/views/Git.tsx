@@ -4,7 +4,6 @@ import { CheckCircle2, CircleDashed, GitBranch, GitPullRequest, MessageSquareWar
 import { useNamespaced, useStore, useToast } from "../store";
 import { api, errorMessage, isLive } from "../backend";
 import { useChanges } from "../changesData";
-import type { Account } from "../bindings/Account";
 import { CodeReveal, EmptyState, initials, PageHead } from "../components/ui";
 import { BrandIcon } from "./Auth";
 import type { Commit, PullRequest } from "../types";
@@ -175,37 +174,42 @@ export function Git() {
   );
 }
 
-/** Follow another repository with one of this namespace's GitHub accounts (#29). */
+/** Follow another repository with one of this namespace's GitHub or GitLab accounts (#29). */
 function FollowRepo({ ns, onDone, compact }: { ns: string; onDone: (c: Awaited<ReturnType<typeof api.changesSync>>) => void; compact?: boolean }) {
   const toast = useToast();
-  const [accounts, setAccounts] = useState<Account[]>([]);
+  const [accounts, setAccounts] = useState<{ id: string; label: string; gitlab: boolean }[]>([]);
   const [account, setAccount] = useState("");
   const [repo, setRepo] = useState("");
   const [busy, setBusy] = useState(false);
   useEffect(() => {
-    api.ghAccounts().then((all) => {
-      const here = all.filter((a) => a.namespaces.length === 0 || a.namespaces.includes(ns));
+    Promise.all([api.ghAccounts().catch(() => []), api.glAccounts().catch(() => [])]).then(([gh, gl]) => {
+      const here = [
+        ...gh.filter((a) => a.namespaces.includes(ns)).map((a) => ({ id: a.id, label: a.label, gitlab: false })),
+        ...gl.filter((a) => a.namespaces.includes(ns)).map((a) => ({ id: a.id, label: `${a.label} · ${a.host.replace(/^https?:\/\//, "")}`, gitlab: true })),
+      ];
       setAccounts(here);
       setAccount(here[0]?.id ?? "");
-    }).catch(() => {});
+    });
   }, [ns]);
+  const gitlab = accounts.find((a) => a.id === account)?.gitlab ?? false;
+  const valid = gitlab ? /^[\w.-]+(\/[\w.-]+)+$/.test(repo.trim()) : /^[\w.-]+\/[\w.-]+$/.test(repo.trim());
   const follow = () => {
     setBusy(true);
     api.changesFollow(ns, repo.trim(), account).then((c) => { onDone(c); setRepo(""); toast(`Following ${repo.trim()}`); }).catch((e) => toast(errorMessage(e), "err")).finally(() => setBusy(false));
   };
   if (accounts.length === 0) {
-    return compact ? null : <p className="faint small">Connect a GitHub account in Settings to follow repositories.</p>;
+    return compact ? null : <p className="faint small">Connect a GitHub or GitLab account in Settings to follow repositories.</p>;
   }
   return (
     <div className="row" style={{ gap: 8, marginTop: compact ? 28 : 16, flexWrap: "wrap" }}>
       <span className="dim small">Follow another repository:</span>
-      <input className="input mono" style={{ width: 240 }} value={repo} onChange={(e) => setRepo(e.target.value)} placeholder="owner/name" spellCheck={false} aria-label="Repository" />
+      <input className="input mono" style={{ width: 240 }} value={repo} onChange={(e) => setRepo(e.target.value)} placeholder={gitlab ? "group/project" : "owner/name"} spellCheck={false} aria-label="Repository" />
       {accounts.length > 1 && (
-        <select className="select" value={account} onChange={(e) => setAccount(e.target.value)} aria-label="GitHub account">
+        <select className="select" value={account} onChange={(e) => setAccount(e.target.value)} aria-label="Account">
           {accounts.map((a) => <option key={a.id} value={a.id}>{a.label}</option>)}
         </select>
       )}
-      <button className="btn sm" disabled={busy || !/^[\w.-]+\/[\w.-]+$/.test(repo.trim())} onClick={follow}>{busy ? "Reading…" : "Follow"}</button>
+      <button className="btn sm" disabled={busy || !valid} onClick={follow}>{busy ? "Reading…" : "Follow"}</button>
     </div>
   );
 }

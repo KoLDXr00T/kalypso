@@ -11,6 +11,7 @@ pub mod events;
 pub mod forward;
 pub mod gateway;
 pub mod github;
+pub mod gitlab;
 pub mod ipc;
 pub mod kx_changes;
 pub mod links;
@@ -78,6 +79,13 @@ pub fn register<R: tauri::Runtime>(builder: tauri::Builder<R>) -> tauri::Builder
         ipc::gh_account_remove,
         ipc::gh_account_check,
         ipc::gh_repos,
+        ipc::gl_accounts,
+        ipc::gl_connect,
+        ipc::gl_account_rename,
+        ipc::gl_account_namespaces,
+        ipc::gl_account_remove,
+        ipc::gl_account_check,
+        ipc::gl_projects,
         ipc::agent_pull_requests,
         ipc::setup_engine,
         ipc::setup_key_check,
@@ -361,6 +369,7 @@ pub fn run() {
             agents,
             board,
             github,
+            gitlab: gitlab::GitLab::default(),
         });
         events::spawn_sandbox_watcher(app.handle().clone());
         // No engine yet (Podman or Docker not running, or started after KALYPSO): keep looking,
