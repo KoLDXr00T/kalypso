@@ -3,6 +3,7 @@
 
 pub mod agent;
 pub mod budget;
+pub mod changes;
 pub mod chats;
 pub mod egress;
 pub mod error;
@@ -139,6 +140,11 @@ pub fn register<R: tauri::Runtime>(builder: tauri::Builder<R>) -> tauri::Builder
         ipc::chat_delete,
         ipc::chat_search,
         ipc::chat_import,
+        ipc::changes_overview,
+        ipc::changes_follow,
+        ipc::changes_unfollow,
+        ipc::changes_sync,
+        ipc::changes_commit_files,
         ipc::provider_list,
         ipc::provider_save,
         ipc::provider_remove,
@@ -345,6 +351,7 @@ pub fn run() {
         // No engine yet (Podman or Docker not running, or started after KALYPSO): keep looking,
         // and connect as soon as one answers, without a restart.
         events::spawn_engine_watcher(app.handle().clone());
+        events::spawn_changes(app.handle().clone());
         Ok(())
     })
     .run(tauri::generate_context!())

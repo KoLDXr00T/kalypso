@@ -276,6 +276,8 @@ impl Db {
             }
             c.execute("DELETE FROM usage_events WHERE ts < datetime('now', ?1)", [format!("-{USAGE_KEEP_DAYS} days")])?;
             c.execute("DELETE FROM audit_log WHERE ts < datetime('now', ?1)", [format!("-{AUDIT_KEEP_DAYS} days")])?;
+            // Changes (#29) shows a year of commits; a little more keeps the graph's first week whole.
+            c.execute("DELETE FROM git_commits WHERE ts < strftime('%Y-%m-%dT%H:%M:%SZ', 'now', '-380 days')", [])?;
             // incremental_vacuum frees one page per step: step it to the end.
             {
                 let mut st = c.prepare("PRAGMA incremental_vacuum")?;

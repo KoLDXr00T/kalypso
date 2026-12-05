@@ -62,6 +62,8 @@ import type { SecretMeta } from "./bindings/SecretMeta";
 import type { Action } from "./store";
 import type { Agent, Namespace, Policy, Sandbox, Secret } from "./types";
 import type { AgentSession } from "./bindings/AgentSession";
+import type { Changes as ChangesRecord } from "./bindings/Changes";
+import type { ChangedFile } from "./bindings/ChangedFile";
 
 // Calls into the Rust core (src-tauri/src/ipc.rs). In a plain browser
 // (`npm run dev`) there is no core, and the app runs on mock data instead.
@@ -77,6 +79,11 @@ export const api = {
   coreInfo: () => invoke<CoreInfo>("core_info"),
   ghInfo: () => invoke<GhInfo>("gh_info"),
   ghAccounts: () => invoke<Account[]>("gh_accounts"),
+  changesOverview: (ns: string, days: number) => invoke<ChangesRecord>("changes_overview", { ns, days }),
+  changesFollow: (ns: string, repo: string, accountId: string) => invoke<ChangesRecord>("changes_follow", { ns, repo, accountId }),
+  changesUnfollow: (ns: string, repo: string) => invoke<void>("changes_unfollow", { ns, repo }),
+  changesSync: (ns: string) => invoke<ChangesRecord>("changes_sync", { ns }),
+  changesCommitFiles: (ns: string, repo: string, sha: string) => invoke<ChangedFile[]>("changes_commit_files", { ns, repo, sha }),
   ghConnectToken: (label: string, token: string, namespaces: string[], replace?: string) => invoke<Account>("gh_connect_token", { label, token, namespaces, replace: replace ?? null }),
   ghDeviceStart: () => invoke<DeviceStart>("gh_device_start"),
   ghDevicePoll: (deviceCode: string, label: string, namespaces: string[], replace?: string) => invoke<DevicePoll>("gh_device_poll", { deviceCode, label, namespaces, replace: replace ?? null }),
@@ -248,6 +255,9 @@ export const onSandboxStatus = (fn: (e: SandboxStatusEvent) => void) => listen<S
 export const onEngine = (fn: (kind: string) => void) => listen<string>("core://engine", (e) => fn(e.payload));
 
 /** Every model request metered by the gateway (src-tauri/src/events.rs). */
+/** A namespace's Changes were synced from GitHub (src-tauri/src/events.rs, #29). */
+export const onChangesSynced = (fn: (ns: string) => void) => listen<string>("changes://synced", (e) => fn(e.payload));
+
 export const onUsage = (fn: (e: UsageEvent) => void) => listen<UsageEvent>("usage://event", (e) => fn(e.payload));
 
 /** Budget caps reached or crossed (src-tauri/src/budget.rs). Also shown as desktop notifications. */

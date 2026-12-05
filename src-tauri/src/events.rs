@@ -244,3 +244,23 @@ pub fn spawn_approval_settled(app: AppHandle, mut settled: tokio::sync::broadcas
         }
     });
 }
+
+/// A namespace's Changes were synced (#29); the payload is the namespace.
+pub const CHANGES_SYNCED: &str = "changes://synced";
+
+/// Sync every namespace's followed repositories from GitHub every 60 s (#29).
+pub fn spawn_changes(app: AppHandle) {
+    tauri::async_runtime::spawn(async move {
+        loop {
+            let state = app.state::<AppState>();
+            for n in crate::ns::list(&state.db).unwrap_or_default() {
+                if crate::changes::followed(&state.db, &n.id).map(|f| f.is_empty()).unwrap_or(true) {
+                    continue;
+                }
+                crate::changes::sync_ns(&state.db, &state.vault, &state.github, &n.id).await;
+                let _ = app.emit(CHANGES_SYNCED, &n.id);
+            }
+            tokio::time::sleep(crate::changes::POLL).await;
+        }
+    });
+}

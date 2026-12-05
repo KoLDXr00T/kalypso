@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import type { Commit } from "../types";
+import type { ContributionDay } from "../bindings/ContributionDay";
 
 const WEEKS = 53;
 const GAP = 3;
@@ -15,7 +16,10 @@ interface Day {
 
 // The last 14 days come from real commit data. In the browser preview, older days are
 // seeded history so the year looks lived-in; the desktop app never invents any.
-function buildYear(commits: Commit[], seed: number, history: boolean): Day[] {
+function buildYear(commits: Commit[], seed: number, history: boolean, counts?: ContributionDay[]): Day[] {
+  // The desktop app's year comes from the core (#29): commits per day, split by who made them.
+  const byDay = counts ? new Map(counts.map((c) => [c.day, c])) : null;
+  const key = (d: Date) => `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
   let s = seed;
   const rand = () => ((s = (s * 9301 + 49297) % 233280) / 233280);
   const today = new Date();
@@ -25,7 +29,10 @@ function buildYear(commits: Commit[], seed: number, history: boolean): Day[] {
   const days: Day[] = [];
   for (const d = new Date(start); d <= today; d.setDate(d.getDate() + 1)) {
     const ago = Math.round((today.getTime() - d.getTime()) / 86400000);
-    if (ago < 14 || !history) {
+    if (byDay) {
+      const c = byDay.get(key(d));
+      days.push({ date: new Date(d), agents: c?.agents ?? 0, people: c?.people ?? 0 });
+    } else if (ago < 14 || !history) {
       const list = commits.filter((c) => c.day === ago);
       days.push({ date: new Date(d), agents: list.filter((c) => c.isAgent).length, people: list.filter((c) => !c.isAgent).length });
     } else {
@@ -39,7 +46,7 @@ function buildYear(commits: Commit[], seed: number, history: boolean): Day[] {
   return days;
 }
 
-export function ContributionGraph({ commits, seed, history = true }: { commits: Commit[]; seed: number; history?: boolean }) {
+export function ContributionGraph({ commits, seed, history = true, counts }: { commits: Commit[]; seed: number; history?: boolean; counts?: ContributionDay[] }) {
   const [who, setWho] = useState<"all" | "agents" | "people">("all");
   const [hover, setHover] = useState<{ day: Day; x: number; y: number } | null>(null);
   // Squares grow to fill the card, like the GitHub profile graph.
@@ -50,7 +57,7 @@ export function ContributionGraph({ commits, seed, history = true }: { commits: 
     if (wrap.current) ro.observe(wrap.current);
     return () => ro.disconnect();
   }, []);
-  const days = useMemo(() => buildYear(commits, seed, history), [commits, seed, history]);
+  const days = useMemo(() => buildYear(commits, seed, history, counts), [commits, seed, history, counts]);
 
   const count = (d: Day) => (who === "agents" ? d.agents : who === "people" ? d.people : d.agents + d.people);
   const total = days.reduce((s, d) => s + count(d), 0);

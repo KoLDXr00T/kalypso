@@ -282,7 +282,7 @@ export interface PullRequest {
   title: string;
   author: string;
   isAgent: boolean;
-  ci: "passing" | "failing" | "pending";
+  ci: "passing" | "failing" | "pending" | "none";
   review: "approved" | "changes" | "waiting";
   updated: string;
 }
