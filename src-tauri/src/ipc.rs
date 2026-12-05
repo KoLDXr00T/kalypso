@@ -41,10 +41,12 @@ fn ensure_ns(s: &AppState, ns: &str) -> Result<()> {
     }
 }
 
-#[derive(Serialize)]
+#[derive(Serialize, ts_rs::TS)]
+#[ts(export)]
 pub struct CoreInfo {
     version: &'static str,
     runtime: String,
+    #[ts(type = "\"keychain\" | \"file\" | \"memory\"")]
     key_source: KeySource,
 }
 

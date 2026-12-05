@@ -6,6 +6,8 @@ import type { BackupInfo } from "./bindings/BackupInfo";
 import type { DataInfo } from "./bindings/DataInfo";
 import type { PruneReport } from "./bindings/PruneReport";
 import type { GhInfo } from "./bindings/GhInfo";
+import type { CoreInfo } from "./bindings/CoreInfo";
+export type { CoreInfo };
 import type { GitLabAccount } from "./bindings/GitLabAccount";
 import type { GitLabProject } from "./bindings/GitLabProject";
 import type { Account } from "./bindings/Account";
@@ -78,11 +80,6 @@ import type { MemoryGraph } from "./bindings/MemoryGraph";
 // (`npm run dev`) there is no core, and the app runs on mock data instead.
 export const isLive = () => typeof window !== "undefined" && "__TAURI_INTERNALS__" in window;
 
-export interface CoreInfo {
-  version: string;
-  runtime: string;
-  key_source: "keychain" | "file" | "memory";
-}
 
 export const api = {
   coreInfo: () => invoke<CoreInfo>("core_info"),
