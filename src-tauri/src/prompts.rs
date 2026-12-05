@@ -328,6 +328,19 @@ pub fn compose(db: &Db, agent: &crate::agent::AgentRecord) -> Result<String> {
             parts.push(block);
         }
     }
+    // Links (#23): the agents this one may message.
+    let others = crate::agent::list(db, &agent.ns)?;
+    let reach: Vec<String> = crate::links::reachable(db, &agent.ns, &agent.id)?
+        .into_iter()
+        .filter_map(|(id, _)| others.iter().find(|a| a.id == id))
+        .map(|a| if a.role.is_empty() { format!("- {}", a.name) } else { format!("- {}: {}", a.name, a.role) })
+        .collect();
+    if !reach.is_empty() {
+        parts.push(format!(
+            "Agents you can message (the user linked you to them). Ask one something and get its answer with: kx link send NAME \"message\" [--wait SECONDS]; kx link list shows whether each is up.\n{}",
+            reach.join("\n")
+        ));
+    }
     Ok(parts.join("\n\n"))
 }
 
@@ -404,6 +417,23 @@ mod tests {
         )
         .unwrap();
         assert!(!compose(&db, &worker).unwrap().contains("failing test"));
+    }
+
+    #[test]
+    fn agents_are_told_who_they_can_message() {
+        let (db, worker, master) = setup();
+        assert!(!compose(&db, &worker).unwrap().contains("kx link send"));
+        let link = crate::links::NewLink {
+            from_agent: master.id.clone(),
+            to_agent: Some(worker.id.clone()),
+            remote: None,
+            kind: "relay".into(),
+            protocol: "a2a".into(),
+            two_way: true,
+        };
+        crate::links::create(&db, "work", link).unwrap();
+        let w = compose(&db, &worker).unwrap();
+        assert!(w.contains("kx link send") && w.contains(&format!("- {}", master.name)), "{w}");
     }
 
     #[test]

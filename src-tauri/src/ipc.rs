@@ -995,3 +995,37 @@ pub async fn agent_continue_from(s: State<'_, AppState>, ns: String, id: String,
     ensure_ns(&s, &ns)?;
     agent::continue_from(&s.db, &s.rt, &s.agents, &ns, &id, &from).await
 }
+
+// ---------- Links (#23) ----------
+
+#[tauri::command]
+pub fn connection_list(s: State<'_, AppState>, ns: String) -> Result<Vec<crate::links::Link>> {
+    ensure_ns(&s, &ns)?;
+    crate::links::list(&s.db, &ns)
+}
+
+/// A new link, checked once right away.
+#[tauri::command]
+pub async fn connection_create(s: State<'_, AppState>, ns: String, link: crate::links::NewLink) -> Result<crate::links::Link> {
+    ensure_ns(&s, &ns)?;
+    let l = crate::links::create(&s.db, &ns, link)?;
+    let c = crate::links::check(&s.db, &l).await;
+    crate::links::record(&s.db, &l, &c)?;
+    crate::links::get(&s.db, &ns, &l.id)
+}
+
+/// Check a link now: reachability and round-trip time.
+#[tauri::command]
+pub async fn connection_test(s: State<'_, AppState>, ns: String, id: String) -> Result<crate::links::Link> {
+    ensure_ns(&s, &ns)?;
+    let l = crate::links::get(&s.db, &ns, &id)?;
+    let c = crate::links::check(&s.db, &l).await;
+    crate::links::record(&s.db, &l, &c)?;
+    crate::links::get(&s.db, &ns, &id)
+}
+
+#[tauri::command]
+pub fn connection_delete(s: State<'_, AppState>, ns: String, id: String) -> Result<()> {
+    ensure_ns(&s, &ns)?;
+    crate::links::delete(&s.db, &ns, &id)
+}

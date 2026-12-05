@@ -11,6 +11,7 @@ pub mod forward;
 pub mod gateway;
 pub mod github;
 pub mod ipc;
+pub mod links;
 pub mod mcp;
 pub mod ns;
 pub mod ops;
@@ -139,6 +140,10 @@ pub fn register<R: tauri::Runtime>(builder: tauri::Builder<R>) -> tauri::Builder
         ipc::chat_delete,
         ipc::chat_search,
         ipc::chat_import,
+        ipc::connection_list,
+        ipc::connection_create,
+        ipc::connection_test,
+        ipc::connection_delete,
         ipc::provider_list,
         ipc::provider_save,
         ipc::provider_remove,
@@ -345,6 +350,7 @@ pub fn run() {
         // No engine yet (Podman or Docker not running, or started after KALYPSO): keep looking,
         // and connect as soon as one answers, without a restart.
         events::spawn_engine_watcher(app.handle().clone());
+        events::spawn_links(app.handle().clone());
         Ok(())
     })
     .run(tauri::generate_context!())

@@ -998,3 +998,73 @@ async fn kx_asks_before_widening_and_never_sees_secret_values() {
         );
     }
 }
+
+#[tokio::test]
+async fn agents_message_each_other_only_over_a_link() {
+    let db = Arc::new(Db::open_in_memory().unwrap());
+    db.with(|c| Ok(c.execute_batch("INSERT INTO namespaces (id, name) VALUES ('work','work');")?)).unwrap();
+    let vault = Arc::new(Vault::ephemeral());
+    vault.create_ns_key(&db, "work").unwrap();
+    db.with(|c| {
+        Ok(c.execute_batch(
+            "INSERT INTO sandboxes (id, ns, name, runtime, image, cpu, mem_mb, network) VALUES
+               ('sb-a','work','a','docker','img',1,512,'isolated'), ('sb-b','work','b','docker','img',1,512,'isolated'),
+               ('sb-c','work','c','docker','img',1,512,'isolated');",
+        )?)
+    })
+    .unwrap();
+    let agent = |name: &str, sb: &str| crate::agent::NewAgent {
+        name: name.into(),
+        role: Some(format!("{name} role")),
+        runtime: "command".into(),
+        model: None,
+        sandbox_id: Some(sb.into()),
+        command: Some("true".into()),
+        max_turns: None,
+        restart: None,
+        max_restarts: None,
+        repo: None,
+        repo_account: None,
+        effort: None,
+    };
+    let scout = crate::agent::create(&db, "work", agent("scout", "sb-a")).unwrap();
+    let coder = crate::agent::create(&db, "work", agent("coder", "sb-b")).unwrap();
+    crate::agent::create(&db, "work", agent("writer", "sb-c")).unwrap();
+    let ka = mint_for_sandbox(&db, "work", "sb-a", "scout").unwrap();
+    let kc = mint_for_sandbox(&db, "work", "sb-c", "writer").unwrap();
+    let gw = Gateway::new(db.clone(), vault.clone(), Pricing::builtin());
+    gw.set_agents(crate::agent::supervisor::Supervisor::new(db.clone(), vault.clone(), crate::sandbox::Runtime::with(vec![])));
+    let app = gw.sandbox_router();
+    let l = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let base = format!("http://{}/_kalypso/links", l.local_addr().unwrap());
+    tokio::spawn(async move { axum::serve(l, app).await.unwrap() });
+    let http = reqwest::Client::new();
+    let send =
+        |key: &str, to: &str| http.post(format!("{base}/{to}/message")).bearer_auth(key).json(&serde_json::json!({"text": "hi"})).send();
+
+    // No link: refused, and nobody to reach.
+    assert_eq!(send(&ka, "coder").await.unwrap().status(), 403);
+    let none: Vec<serde_json::Value> = http.get(&base).bearer_auth(&ka).send().await.unwrap().json().await.unwrap();
+    assert!(none.is_empty());
+
+    // A link from scout to coder: scout gets past the check (here there's no engine to start coder).
+    let link = crate::links::NewLink {
+        from_agent: scout.id.clone(),
+        to_agent: Some(coder.id.clone()),
+        remote: None,
+        kind: "relay".into(),
+        protocol: "a2a".into(),
+        two_way: false,
+    };
+    crate::links::create(&db, "work", link).unwrap();
+    let r = send(&ka, "coder").await.unwrap();
+    assert_ne!(r.status(), 403);
+    assert!(r.text().await.unwrap().contains("didn't start"));
+    let reach: Vec<serde_json::Value> = http.get(&base).bearer_auth(&ka).send().await.unwrap().json().await.unwrap();
+    assert_eq!(reach.len(), 1);
+    assert_eq!(reach[0]["name"], "coder");
+    // Writer has no link, and unknown names are not found.
+    assert_eq!(send(&kc, "coder").await.unwrap().status(), 403);
+    assert_eq!(send(&ka, "ghost").await.unwrap().status(), 404);
+    assert!(db.audit_list(Some("work"), Some("link."), 10).unwrap().iter().any(|a| a.action == "link.create"));
+}

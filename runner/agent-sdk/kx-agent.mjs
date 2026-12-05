@@ -68,7 +68,8 @@ const KX_USAGE = `usage: kx AREA VERB ...   (every change is checked like in the
   kx skill list | assign SKILL AGENT | unassign SKILL AGENT
   kx mcp list | assign SERVER AGENT | unassign SERVER AGENT
   kx board list | move TASK_ID queued|review|done|failed
-  kx board create AGENT TITLE [--brief B] [--priority low|normal|high]`;
+  kx board create AGENT TITLE [--brief B] [--priority low|normal|high]
+  kx link list | send AGENT "message" [--wait SECONDS]   message an agent you're linked to`;
 
 const PROG = path.basename(process.argv[1] || "kx-agent").replace(/\.mjs$/, "");
 
@@ -117,7 +118,7 @@ function call(method, path, body, base = "/_kalypso/agents") {
   return new Promise((resolve, reject) => {
     const data = body === undefined ? undefined : JSON.stringify(body);
     const req = http.request(
-      { ...target, method, path: `${base}${path}`, headers: { authorization: `Bearer ${key}`, ...(data ? { "content-type": "application/json", "content-length": Buffer.byteLength(data) } : {}) } },
+      { ...target, method, path: `${base}${path}`, headers: { authorization: `Bearer ${key}`, ...(process.env.KALYPSO_AGENT_ID ? { "x-kalypso-agent": process.env.KALYPSO_AGENT_ID } : {}), ...(data ? { "content-type": "application/json", "content-length": Buffer.byteLength(data) } : {}) } },
       (res) => {
         let text = "";
         res.setEncoding("utf8");
@@ -210,6 +211,26 @@ function kxAction(area, verb, pos, flags) {
     default:
       return die(`kx has no "${key}"\n\n${KX_USAGE}`);
   }
+}
+
+// Links (#23): message the agents the user linked you to.
+if (cmd === "link") {
+  try {
+    const verb = pos[0];
+    if (verb === "list") {
+      const all = await call("GET", "", undefined, "/_kalypso/links");
+      process.stdout.write(all.length ? all.map((a) => `${a.name}\t${a.status}\tlink ${a.link}${a.reason ? ` (${a.reason})` : ""}\t${a.role}`).join("\n") + "\n" : "You have no links to other agents. The user adds them on the Links page.\n");
+    } else if (verb === "send") {
+      const to = pos[1];
+      const text = pos.slice(2).join(" ").trim();
+      if (!to || !text) die('usage: kx link send AGENT "message" [--wait SECONDS]');
+      const r = await call("POST", `/${enc(to)}/message`, { text, wait: num(flags.wait, 300) }, "/_kalypso/links");
+      process.stdout.write(report(r) + "\n");
+    } else die('usage: kx link list | kx link send AGENT "message" [--wait SECONDS]');
+  } catch (e) {
+    die(e.message, 1);
+  }
+  process.exit(0);
 }
 
 const AREAS = ["sandbox", "rule", "budget", "secret", "provider", "skill", "mcp", "board"];

@@ -38,6 +38,7 @@ use pricing::Pricing;
 pub mod agents;
 pub mod git;
 pub mod kx;
+pub mod links;
 pub mod secrets;
 pub mod sessions;
 pub mod tasks;
@@ -593,6 +594,8 @@ impl Gateway {
             .route("/_kalypso/tasks/{id}/{action}", post(tasks::act))
             .route("/_kalypso/memory", get(agents::memories).post(agents::remember))
             .route("/_kalypso/memory/{id}", post(agents::update_memory).delete(agents::forget_memory))
+            .route("/_kalypso/links", get(links::list))
+            .route("/_kalypso/links/{name}/message", post(links::message))
             .route("/_kalypso/kx", get(kx::actions))
             .route("/_kalypso/kx/{action}", post(kx::run))
             .layer(DefaultBodyLimit::max(64 << 10))
