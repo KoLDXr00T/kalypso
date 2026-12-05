@@ -11,7 +11,9 @@
 Each agent works in its own sandbox. KALYPSO checks every tool call against your rules,<br>keeps your real keys out of reach and caps what it spends.</p>
 
 <p align="center">
-  <a href="https://github.com/kalyppso/kalypso/actions/workflows/ci.yml"><img src="https://github.com/kalyppso/kalypso/actions/workflows/ci.yml/badge.svg" alt="CI"></a><br>
+  <a href="https://github.com/kalyppso/kalypso/actions/workflows/ci.yml"><img src="https://github.com/kalyppso/kalypso/actions/workflows/ci.yml/badge.svg" alt="CI"></a>
+  <a href="https://github.com/kalyppso/kalypso/stargazers"><img src="https://img.shields.io/github/stars/kalyppso/kalypso?style=flat&label=stars&color=7c6cf0" alt="GitHub stars"></a>
+  <a href="https://github.com/kalyppso/kalypso/graphs/contributors"><img src="https://img.shields.io/github/contributors/kalyppso/kalypso?style=flat&color=7c6cf0" alt="Contributors"></a><br>
   <a href="https://kalyppso.github.io/website/">Website</a> ·
   <a href="https://github.com/kalyppso/kalypso/releases">Download</a> ·
   <a href="https://github.com/kalyppso/kalypso/issues/41">Roadmap</a> ·
@@ -151,6 +153,14 @@ docs(readme): add screenshots
 ```
 
 Types: `feat`, `fix`, `docs`, `style`, `refactor`, `perf`, `test`, `build`, `ci`, `chore`, `revert`. Pull requests are squash-merged, so the PR title becomes the commit on `main`, and CI checks it.
+
+### Contributors
+
+Thanks to everyone who has helped build KALYPSO.
+
+<a href="https://github.com/kalyppso/kalypso/graphs/contributors">
+  <img src="https://contrib.rocks/image?repo=kalyppso/kalypso" alt="Avatars of KALYPSO's contributors">
+</a>
 
 ## Layout
 
