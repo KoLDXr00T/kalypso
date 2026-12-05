@@ -9,10 +9,11 @@ import { useStore } from "../store";
 import type { ViewId } from "../types";
 import { Orb } from "./Orb";
 
-// The voice tour: on first start (and from Settings), one full page over the blurred app, the
-// orb in the middle answering her voice. Each line takes the app to the page it talks about,
-// so you see where things are behind the blur; at the end you're back where you were. The voice
-// was made on this machine with Piper (en_US-hfc_female-medium) and a soft hall reverb.
+// The voice tour: it starts on its own at first start (and from Settings). The greeting plays
+// over the blurred app with the orb in the middle; then the orb floats to a corner and each line
+// takes the app to the page it talks about, sharp, with that page lit in the sidebar. At the end
+// you're back where you were. The voice was made on this machine with Kokoro
+// (af_heart), cleaned up and given a little room.
 
 const SEEN = "kalypso.welcome.v1";
 /** Play the tour again (Settings → General). */
@@ -30,6 +31,8 @@ export function VoiceWelcome() {
   const [playing, setPlaying] = useState(false);
   const [line, setLine] = useState<Cue | null>(null);
   const [beat, setBeat] = useState(0);
+  // The webview wouldn't play sound before a click: it starts on the first one.
+  const [blocked, setBlocked] = useState(false);
   const audio = useRef<HTMLAudioElement>(null);
   const home = useRef<ViewId>(state.view);
   const meter = useRef<{ ctx: AudioContext; an: AnalyserNode } | null>(null);
@@ -37,7 +40,12 @@ export function VoiceWelcome() {
   const done = () => {
     try { localStorage.setItem(SEEN, "done"); } catch { /* it just offers again */ }
   };
+  const light = (view: string | null) => {
+    document.querySelectorAll(".nav-item.tour-lit").forEach((el) => el.classList.remove("tour-lit"));
+    if (view) document.querySelector(`.nav-item[data-nav="${view}"]`)?.classList.add("tour-lit");
+  };
   const close = () => {
+    light(null);
     audio.current?.pause();
     setPlaying(false);
     setLine(null);
@@ -45,22 +53,32 @@ export function VoiceWelcome() {
     done();
     dispatch({ type: "view", view: home.current });
   };
-  const start = () => {
+  const start = async () => {
     const a = audio.current;
     if (!a) return;
-    // Her voice level drives the orb's bars.
+    // Her voice level drives the orb's bars, but only through a running audio context: routing
+    // the voice into a suspended one would silence it.
     if (!meter.current) {
       try {
         const ctx = new AudioContext();
-        const an = ctx.createAnalyser();
-        an.fftSize = 512;
-        ctx.createMediaElementSource(a).connect(an);
-        an.connect(ctx.destination);
-        meter.current = { ctx, an };
+        await ctx.resume();
+        if (ctx.state === "running") {
+          const an = ctx.createAnalyser();
+          an.fftSize = 512;
+          ctx.createMediaElementSource(a).connect(an);
+          an.connect(ctx.destination);
+          meter.current = { ctx, an };
+        } else ctx.close();
       } catch { /* no meter: the orb still turns */ }
     }
-    meter.current?.ctx.resume().catch(() => {});
-    a.play().catch(() => {});
+    try {
+      await a.play();
+      setBlocked(false);
+    } catch {
+      setBlocked(true);
+      const go = () => { window.removeEventListener("pointerdown", go); start(); };
+      window.addEventListener("pointerdown", go);
+    }
   };
 
   useEffect(() => {
@@ -69,10 +87,14 @@ export function VoiceWelcome() {
       setOpen(true);
       setLine(null);
       if (audio.current) audio.current.currentTime = 0;
+      start();
     };
     window.addEventListener("kalypso:welcome", again);
     return () => window.removeEventListener("kalypso:welcome", again);
   }, [state.view]);
+
+  // First start: begin straight away.
+  useEffect(() => { if (open) start(); }, []);
 
   useEffect(() => {
     if (!open) return;
@@ -113,6 +135,7 @@ export function VoiceWelcome() {
           const c = (cues as Cue[]).find((x) => t >= x.at && t < x.end + 0.4) ?? null;
           if (c && c.text !== line?.text) {
             setLine(c);
+            light(c.view);
             if (c.view) dispatch({ type: "view", view: c.view as ViewId });
           }
         }}
@@ -121,25 +144,26 @@ export function VoiceWelcome() {
         <source src={wav} type="audio/wav" />
       </audio>
       {open && (
-        <div className="voice-tour" role="dialog" aria-modal="true" aria-label="A spoken tour of KALYPSO">
+        <div className={`voice-tour ${line?.view ? "on-page" : "greeting"}`} role="dialog" aria-label="A spoken tour of KALYPSO">
           <button className="btn ghost sm voice-tour-skip" onClick={close}><X size={13} /> Skip tour</button>
-          <button className="voice-tour-orb" onClick={() => (playing ? audio.current?.pause() : start())} aria-label={playing ? "Pause" : "Play the tour"}>
-            <Orb size={240} active={playing} beat={beat} pulse={at} />
+          <button className="voice-tour-orb" onClick={() => (playing ? audio.current?.pause() : start())} aria-label={playing ? "Pause the tour" : "Play the tour"}>
+            <Orb size={220} active={playing} beat={beat} pulse={at} />
           </button>
-          <p className="voice-tour-step">{line?.view ? `${NAMES[line.view] ?? ""} · ${at + 1} of ${cues.length}` : "Welcome"}</p>
-          <p className="voice-tour-line" aria-live="polite">{line?.text ?? "A short spoken tour of KALYPSO. Turn your sound on."}</p>
-          {playing ? (
-            <button className="btn ghost sm voice-tour-play" onClick={() => audio.current?.pause()}><Pause size={13} /> Pause</button>
-          ) : (
-            <button className="btn primary voice-tour-play" onClick={start}><Play size={13} /> {line ? "Resume" : "Start the tour"}</button>
-          )}
+          <div className="voice-tour-caption" aria-live="polite">
+            <p className="voice-tour-step">
+              {line?.view ? `${NAMES[line.view] ?? ""} · ${at + 1} of ${cues.length}` : blocked ? "Click anywhere to hear her" : "Welcome"}
+            </p>
+            <p className="voice-tour-line">{line?.text ?? "Welcome to KALYPSO."}</p>
+            {line && !playing && <button className="btn sm" onClick={start}><Play size={12} /> Resume</button>}
+            {playing && line?.view && <button className="btn ghost sm" onClick={() => audio.current?.pause()}><Pause size={12} /> Pause</button>}
+          </div>
         </div>
       )}
     </>
   );
 }
 
-// "Welcome back, darling": a four-second greeting played once in the background each time
+// "Welcome back, honey": a two-second greeting played once in the background each time
 // KALYPSO opens (not on the first start, which has the tour). If the webview won't play sound
 // before you've touched anything, it plays on your first click or key instead.
 const GREET = "kalypso.greet";

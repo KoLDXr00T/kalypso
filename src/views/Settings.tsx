@@ -110,7 +110,7 @@ function Preferences() {
         <Setting title="Voice welcome" desc="A 36-second spoken tour of where things are. It plays once on first start.">
           <button className="btn sm" onClick={replayWelcome}>Play again</button>
         </Setting>
-        <Setting title="Greeting on start" desc="“Welcome back, darling”, once, each time KALYPSO opens.">
+        <Setting title="Greeting on start" desc="“Welcome back, honey”, once, each time KALYPSO opens.">
           <GreetingToggle />
         </Setting>
         <Setting title="Reduce motion" desc="Turns off animations and transitions. Also follows your system setting.">
