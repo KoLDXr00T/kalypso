@@ -5,6 +5,7 @@ import {
   type SimpleIcon,
 } from "simple-icons";
 import { luminance } from "../appearance";
+import { isLive } from "../backend";
 import { uid, useNamespaced, useStore, useToast } from "../store";
 import { CodeReveal, Field, Modal, ModalActions, PageHead, PreviewNote, Status, Toggle, useErrors } from "../components/ui";
 import "../styles/integrations.css";
@@ -106,8 +107,8 @@ export function Integrations() {
   const { integrations } = useNamespaced();
   const [tab, setTab] = useState<"connected" | "browse">(integrations.length ? "connected" : "browse");
   const [openId, setOpenId] = useState<string | null>(null);
-  // Desktop app: nothing to connect to yet, and tokens must only ever go to the vault (#28).
-  const live = "__TAURI_INTERNALS__" in window;
+  // With a core: nothing to connect to yet, and tokens must only ever go to the vault (#28).
+  const live = isLive();
   const [adding, setAdding] = useState<IntegrationKind | null>(null);
   const open = integrations.find((i) => i.id === openId);
 

@@ -9,7 +9,7 @@ Status: **UI prototype** (mock data in `src/mock.ts`). This document is the plan
 ## 1. Goals and non-goals
 
 **Goals**
-- A native desktop app (Linux, Windows, macOS). It is not a website or a hosted service.
+- A native desktop app (Linux, Windows, macOS). It is not a website or a hosted service. The same core can also run headless (`kalypso-server`, in a container or not), serving its UI to a browser for one person (§4.21).
 - **Namespaces are the security boundary.** Two namespaces can't see each other's network, secrets, browser cookies or budget.
 - Real enforcement, not just dashboards. A budget limit pauses agents, a policy blocks an action before it runs, a secret scope decides what gets injected, and a network setting decides which packets leave.
 - KALYPSO connects to the tools you already use. Any wiki or notes app can become a shared long-term memory for agents (a "brain").
@@ -411,6 +411,25 @@ The gateway (§4.5) checks the applicable caps before forwarding each request; w
   - A pane on a stopped sandbox says so and connects when the sandbox starts. Every session opened is audited.
 - **Scrollback:** sessions outlive the React view, so a pane keeps its scrollback while the layout around it changes.
 - **Policies:** terminal input from a person is not subject to agent policies, but an agent typing into a shared pane is.
+
+### 4.21 Headless server (`kalypso-server`)
+- **What it is** (`src-tauri/src/server.rs`, `src-tauri/src/bin/kalypso-server.rs`): the desktop app's core with no window. It serves the built UI and the IPC surface over HTTP, so KALYPSO runs in a browser, on a server or in a container. It is still one person's workspace, not a multi-user server (§1).
+- **Same core, same commands.** `kalypso_lib::boot` starts the core for both. Commands take a `Core` (`ipc.rs`) that Tauri fills from its state and the server from its own, so the code is shared. `build.rs` reads every `#[tauri::command]` in `ipc.rs` and generates the server's dispatch table, so a new command works in both with nothing to register twice.
+  - `POST /api/{command}` takes the JSON `invoke` sends, with the same camelCase argument names, and answers with the same JSON. A failed command gets a 4xx response whose body is the error, `{ code, message }`.
+  - `app_restart` needs the desktop app. In a container, restart the container instead.
+- **Events.** `events.rs` sends through a `Host`: the Tauri app handle, or the server's `Hub`. `GET /api/events` is a Server-Sent Events stream of `{ event, payload }`. The UI opens one stream for all its listeners. Commands that emit their own events (terminal output) use `AppState::events`.
+- **The UI** (`src/transport.ts`) knows the server by a `<meta name="kalypso-transport" content="http">` tag that the server adds to `index.html`, so one build serves both. `isLive()` means "a core is behind me". `isDesktop()` means the desktop app, which has a custom title bar, auto-update and the system browser.
+- **Sign-in.** Every route except `/login` and the UI's files needs the server's token.
+  - Scripts send it as `Authorization: Bearer`.
+  - Browsers open `/login?token=…`, which the server prints at start. It sets the token as an `HttpOnly`, `SameSite=Strict` cookie for 7 days.
+  - The token comes from `KALYPSO_TOKEN`, or is made once and kept owner-only in the data dir.
+  - The server listens on loopback unless told otherwise. Anything wider needs a TLS proxy in front.
+- **Containers** (`Dockerfile`, `compose.yml`):
+  - The image holds the server and the UI. The server binary links only libc and D-Bus.
+  - Sandboxes run on a Docker-in-Docker engine beside it (privileged), not on the host's engine, reached through a socket on a shared volume.
+  - The engine mounts KALYPSO's data volume at the same path (`/var/lib/kalypso`), so sandboxes bind-mount the gateway and egress sockets exactly as on a Linux desktop (`KALYPSO_GATEWAY_TRANSPORT=socket`).
+  - Without a keychain, the vault keeps its master key in the data volume (§4.2), next to the data it protects.
+- **Not yet:** port forwards (§4.3) listen on the server's loopback, which a remote browser can't reach, so the Browser and Phone panels can't show an agent's app. There are no desktop notifications (alerts still show in the app) and no auto-update (pull a new image).
 
 ---
 
