@@ -60,7 +60,17 @@ export async function openSession(agentId, runtime) {
       request("POST", `/_kalypso/sessions/${encodeURIComponent(agentId)}/messages`, { session: view.session, messages: batch, native_runtime: runtime, ...extra }).catch(() => {}),
     );
   };
-  return { view, record, flush: () => chain };
+  /**
+   * A summary standing for everything recorded so far except the last `kept` messages (#127):
+   * after a restart the runner carries on from it and those messages.
+   */
+  const checkpoint = (text, kept) => {
+    if (!view) return;
+    const covers = next - 1 - kept;
+    if (covers < 0) return;
+    record([{ role: "checkpoint", text, covers }]);
+  };
+  return { view, record, checkpoint, flush: () => chain };
 }
 
 // ---------- OpenAI-compatible chat messages ----------

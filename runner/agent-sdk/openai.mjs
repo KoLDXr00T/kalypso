@@ -18,6 +18,7 @@ import path from "node:path";
 import readline from "node:readline";
 import { spawn, spawnSync } from "node:child_process";
 import { fromOpenAI, openSession, toOpenAI } from "./session.mjs";
+import { SUMMARY_PROMPT, afterSummary, clearToolResults, estimate, kTokens, tailStart, thresholds, windowFor } from "./context.mjs";
 
 const SOCK = process.env.KALYPSO_GATEWAY_SOCK || "/run/kalypso/gateway/gateway.sock";
 const KEY_FILE = process.env.KALYPSO_GATEWAY_KEY_FILE || "/run/kalypso/secrets/KALYPSO_GATEWAY_KEY";
@@ -331,6 +332,48 @@ else {
   if (saved.length) store.record(saved.map((m) => fromOpenAI(m, MODEL)));
 }
 let synced = messages.length;
+
+// Context management (#127): the window, the two thresholds, and the last prompt's real size.
+const WINDOW = windowFor(PROVIDER, MODEL);
+const LIMITS = thresholds(WINDOW);
+let promptTokens = 0;
+
+/** Before each model call: clear old tool output, then summarize, when the prompt gets too big. */
+async function manageContext() {
+  let used = Math.max(promptTokens, estimate(messages));
+  if (used < LIMITS.clearAt) return;
+  const c = clearToolResults(messages);
+  // Clearing rewrites the cached prefix: only worth it when it frees a good share.
+  if (c.cleared && c.freed >= Math.max(5_000, used * 0.1)) {
+    messages = c.messages;
+    used = Math.max(0, used - c.freed);
+    promptTokens = 0;
+    emit({ t: "status", text: `Cleared ${c.cleared} old tool result${c.cleared === 1 ? "" : "s"} to stay within the context (about ${kTokens(c.freed)} tokens freed; KALYPSO keeps the full history)` });
+  }
+  if (used < LIMITS.compactAt) return;
+  const start = tailStart(messages);
+  if (start < 0) return;
+  save();
+  emit({ t: "status", text: `Summarizing the conversation to carry on (about ${kTokens(used)} tokens of ${kTokens(WINDOW)})` });
+  let res;
+  try {
+    res = await complete({ model: MODEL, messages: [...messages.slice(0, start), { role: "user", content: SUMMARY_PROMPT }], ...effortParams() });
+  } catch (e) {
+    return emit({ t: "status", text: `Couldn't summarize (${e.message}); carrying on as it is` });
+  }
+  const summary = res.status === 200 ? res.body?.choices?.[0]?.message?.content?.trim() : "";
+  if (!summary) return emit({ t: "status", text: `Couldn't summarize (${modelError(res.status, res.body)}); carrying on as it is` });
+  const tail = messages.slice(start);
+  messages = afterSummary(messages[0], summary, tail);
+  shownAt = -1;
+  store.checkpoint(summary, tail.length);
+  synced = messages.length;
+  promptTokens = 0;
+  const now = estimate(messages);
+  emit({ t: "status", text: `Summarized: about ${kTokens(used)} → ${kTokens(now)} tokens. KALYPSO keeps the full history.` });
+  store.record([], { context_tokens: now, context_window: WINDOW });
+}
+
 const save = () => {
   try { fs.writeFileSync(historyFile, JSON.stringify(messages.slice(1))); } catch { /* best effort */ }
   store.record(messages.slice(synced).map((m) => fromOpenAI(m, MODEL)), { model: `${PROVIDER}/${MODEL}` });
@@ -408,6 +451,7 @@ async function work(task) {
   const tokens = { in: 0, out: 0 };
   while (turns < MAX_TURNS) {
     turns++;
+    await manageContext();
     let res;
     try {
       res = await complete({ model: MODEL, messages, tools: toolSpecs, tool_choice: "auto", ...effortParams() });
@@ -424,6 +468,8 @@ async function work(task) {
       shownAt = -1;
     }
     tokens.in += res.body.usage?.prompt_tokens ?? 0;
+    promptTokens = res.body.usage?.prompt_tokens ?? estimate(messages);
+    store.record([], { context_tokens: promptTokens, context_window: WINDOW });
     tokens.out += res.body.usage?.completion_tokens ?? 0;
     const msg = res.body.choices?.[0]?.message;
     if (!msg) {

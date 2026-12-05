@@ -208,6 +208,8 @@ const local = fs.existsSync(sessionFile) ? fs.readFileSync(sessionFile, "utf8").
 const store = await openSession(AGENT_ID, "claude-sdk");
 const resume = local && (!store.view || !store.view.messages.length || store.view.native_id === local) ? local : undefined;
 const earlier = resume ? "" : transcript(store.view);
+// The model's context window, for the meter: Claude's default until the SDK reports it.
+let contextWindow = 200_000;
 
 const maxTurns = Number(process.env.KALYPSO_MAX_TURNS) || undefined;
 const role = (process.env.KALYPSO_ROLE || "").trim();
@@ -337,7 +339,13 @@ try {
         const calls = blocks.filter((b) => b.type === "tool_use").map((b) => ({ id: b.id, name: b.name, input: b.input ?? {} }));
         const said = blocks.filter((b) => b.type === "text").map((b) => b.text).join("\n");
         const u = m.message.usage ?? {};
-        store.record([{ role: "assistant", text: said, ...(calls.length ? { tool_calls: calls } : {}), model: m.message.model ?? "", input_tokens: u.input_tokens ?? 0, output_tokens: u.output_tokens ?? 0 }]);
+        // How full the context is (#127): everything this call read, cached or not. The SDK and
+        // the API manage a Claude conversation's history; KALYPSO only shows it.
+        const context = (u.input_tokens ?? 0) + (u.cache_read_input_tokens ?? 0) + (u.cache_creation_input_tokens ?? 0);
+        store.record(
+          [{ role: "assistant", text: said, ...(calls.length ? { tool_calls: calls } : {}), model: m.message.model ?? "", input_tokens: u.input_tokens ?? 0, output_tokens: u.output_tokens ?? 0 }],
+          context ? { context_tokens: context, context_window: contextWindow } : {},
+        );
       }
       for (const b of m.message.content ?? []) {
         if (b.type === "text" && b.text.trim()) emit({ t: "text", text: clip(b.text) });
@@ -352,6 +360,12 @@ try {
         if (text.trim()) emit({ t: "output", text: clip(text, 2000), error: !!b.is_error });
       }
     } else if (m.type === "result") {
+      // The SDK reports each model's window; remember it for the context meter.
+      const w = Object.values(m.modelUsage ?? {}).map((x) => x?.contextWindow).find((n) => n > 0);
+      if (w && w !== contextWindow) {
+        contextWindow = w;
+        store.record([], { context_window: w });
+      }
       const ok = m.subtype === "success" && !m.is_error;
       const cost = typeof m.total_cost_usd === "number" ? ` · about $${m.total_cost_usd.toFixed(4)}` : "";
       const turns = `${m.num_turns} turn${m.num_turns === 1 ? "" : "s"}`;
