@@ -274,36 +274,7 @@ pub async fn act(
                 Ok(m) => m,
                 Err(e) => return fail(StatusCode::BAD_REQUEST, format!("expected {{\"text\": \"...\"}}: {e}")),
             };
-            let text = msg.text.trim();
-            if text.is_empty() {
-                return fail(StatusCode::BAD_REQUEST, "the message is empty");
-            }
-            if a.status == "paused" {
-                return fail(StatusCode::CONFLICT, format!("{name} is paused ({}). The user has to resume it.", a.status_reason));
-            }
-            // Listen before sending, so a fast answer isn't missed.
-            let rx = sup.subscribe();
-            if !sup.is_live(&a.id) {
-                if let Err(e) = sup.start(&ns, &a.id).await {
-                    return fail(StatusCode::BAD_GATEWAY, format!("{name} didn't start: {e}"));
-                }
-            }
-            let _ = gw.db.audit(Some(&ns), &me.name, "master.agent.message", &name);
-            // The agent may still be on earlier messages (a `--wait 0`, a wait that ran out): it
-            // answers them in order, so the answer to this one comes after theirs.
-            let (run_id, input) = match sup.send_tracked(&ns, &a.id, text).await {
-                Ok(sent) => sent,
-                Err(e) => return error(e),
-            };
-            let ahead = agent::answers_ahead(&gw.db, &run_id, input);
-            let secs = msg.wait.unwrap_or(0);
-            if secs == 0 {
-                let queued = if ahead > 0 { format!("it answers {ahead} earlier message(s) first") } else { String::new() };
-                return Json(json!({ "name": name, "status": "running", "reason": queued, "reply": "", "delivered": true }))
-                    .into_response();
-            }
-            let (reply, timed_out) = until_answered(&gw, &sup, rx, &a, &run_id, input, ahead, secs).await;
-            Json(outcome(&gw, &a, reply, timed_out)).into_response()
+            deliver(&gw, &sup, &me.name, &a, &msg.text, msg.wait.unwrap_or(0), "master.agent.message").await
         }
         other => fail(StatusCode::NOT_FOUND, format!("unknown action {other}")),
     }
@@ -335,6 +306,49 @@ pub async fn remove(State(gw): State<Arc<Gateway>>, headers: HeaderMap, Path(nam
 /// Wait until the agent has answered the message on line `input` of `run_id` (after the answers
 /// to `ahead` messages queued before it), it stops, or time runs out. Every check reads the
 /// transcript, so a burst of lines the listener missed changes nothing.
+/// Send `text` to agent `a` for `sender` (starting it if needed) and, when `wait` > 0, wait up
+/// to that many seconds for its answer. kalypso's `kx agent send` and linked agents (#23) both
+/// come through here.
+pub(super) async fn deliver(
+    gw: &Arc<Gateway>,
+    sup: &Arc<Supervisor>,
+    sender: &str,
+    a: &AgentRecord,
+    text: &str,
+    wait: u64,
+    audit: &str,
+) -> Response {
+    let (ns, name) = (a.ns.clone(), a.name.clone());
+    let text = text.trim();
+    if text.is_empty() {
+        return fail(StatusCode::BAD_REQUEST, "the message is empty");
+    }
+    if a.status == "paused" {
+        return fail(StatusCode::CONFLICT, format!("{name} is paused ({}). The user has to resume it.", a.status_reason));
+    }
+    // Listen before sending, so a fast answer isn't missed.
+    let rx = sup.subscribe();
+    if !sup.is_live(&a.id) {
+        if let Err(e) = sup.start(&ns, &a.id).await {
+            return fail(StatusCode::BAD_GATEWAY, format!("{name} didn't start: {e}"));
+        }
+    }
+    let _ = gw.db.audit(Some(&ns), sender, audit, &name);
+    // The agent may still be on earlier messages (a `--wait 0`, a wait that ran out): it
+    // answers them in order, so the answer to this one comes after theirs.
+    let (run_id, input) = match sup.send_tracked(&ns, &a.id, text).await {
+        Ok(sent) => sent,
+        Err(e) => return error(e),
+    };
+    let ahead = agent::answers_ahead(&gw.db, &run_id, input);
+    if wait == 0 {
+        let queued = if ahead > 0 { format!("it answers {ahead} earlier message(s) first") } else { String::new() };
+        return Json(json!({ "name": name, "status": "running", "reason": queued, "reply": "", "delivered": true })).into_response();
+    }
+    let (reply, timed_out) = until_answered(gw, sup, rx, a, &run_id, input, ahead, wait).await;
+    Json(outcome(gw, a, reply, timed_out)).into_response()
+}
+
 #[allow(clippy::too_many_arguments)]
 async fn until_answered(
     gw: &Gateway,

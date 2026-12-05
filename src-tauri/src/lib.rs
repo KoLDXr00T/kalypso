@@ -12,6 +12,7 @@ pub mod gateway;
 pub mod github;
 pub mod ipc;
 pub mod kx_changes;
+pub mod links;
 pub mod mcp;
 pub mod metrics;
 pub mod memory;
@@ -148,6 +149,10 @@ pub fn register<R: tauri::Runtime>(builder: tauri::Builder<R>) -> tauri::Builder
         ipc::metrics_query,
         ipc::cleanup_report,
         ipc::cleanup_set,
+        ipc::connection_list,
+        ipc::connection_create,
+        ipc::connection_test,
+        ipc::connection_delete,
         ipc::provider_list,
         ipc::provider_save,
         ipc::provider_remove,
@@ -355,6 +360,7 @@ pub fn run() {
         // and connect as soon as one answers, without a restart.
         events::spawn_engine_watcher(app.handle().clone());
         events::spawn_metrics(app.handle().clone());
+        events::spawn_links(app.handle().clone());
         Ok(())
     })
     .run(tauri::generate_context!())

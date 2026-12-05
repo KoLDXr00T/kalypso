@@ -4,6 +4,8 @@ import "@xyflow/react/dist/style.css";
 import "../styles/connections.css";
 import { ArrowLeftRight, Cable, Loader2, Plus, Trash2 } from "lucide-react";
 import { uid, useNamespaced, useStore, useToast, useCompose } from "../store";
+import { api, errorMessage, isLive, onLinksChanged } from "../backend";
+import type { Link as LinkRecord } from "../bindings/Link";
 import { CodeReveal, EmptyState, Field, Modal, ModalActions, PageHead, PreviewNote, PrimaryButton, Status, useErrors, StatusDot } from "../components/ui";
 import { Logo } from "./Integrations";
 import type { Agent, Connection, ConnectionKind, IntegrationKind } from "../types";
@@ -41,10 +43,37 @@ function ToolNode({ data }: NodeProps<Node<ToolNodeData>>) {
 
 const nodeTypes = { agent: AgentNode, tool: ToolNode };
 
+/** A link from the core, in the page's shape. */
+const fromRecord = (l: LinkRecord): Connection => ({
+  id: l.id, ns: l.ns, from: l.from_agent, to: l.to_agent ?? `remote:${l.remote}`, kind: l.kind as ConnectionKind,
+  protocol: l.protocol as Connection["protocol"], status: l.status as Connection["status"], latencyMs: l.latency_ms ?? 0,
+  reason: l.reason || undefined, twoWay: l.two_way, remote: l.remote ?? undefined,
+});
+
+/**
+ * The namespace's links: from the core in the desktop app (refreshed when the heartbeat sees one
+ * go up or down), from the sample store in the browser preview.
+ */
+function useLinks() {
+  const { state } = useStore();
+  const { connections } = useNamespaced();
+  const live = isLive();
+  const [records, setRecords] = useState<Connection[]>([]);
+  const reload = () => { if (live) api.connectionList(state.ns).then((l) => setRecords(l.map(fromRecord))).catch(() => {}); };
+  useEffect(() => {
+    if (!live) return;
+    reload();
+    const off = onLinksChanged((ns) => { if (ns === state.ns) reload(); });
+    return () => { void off.then((f) => f()); };
+  }, [state.ns, live]);
+  return { links: live ? records : connections, live, reload };
+}
+
 export function Connections() {
   const { dispatch } = useStore();
   const toast = useToast();
-  const { agents, connections, integrations } = useNamespaced();
+  const { agents, integrations } = useNamespaced();
+  const { links: connections, live, reload } = useLinks();
   const [selected, setSelected] = useState<string | null>(null);
   const [draft, setDraft] = useState<{ from?: string; to?: string } | null>(null);
   useCompose(() => setDraft({}));
@@ -122,7 +151,7 @@ export function Connections() {
       <PageHead title="Links" subtitle="Connections and tunnels. Let agents talk to each other, to your tools, or to machines elsewhere. Links stay inside this namespace.">
         <PrimaryButton onClick={() => setDraft({})} icon={<Plus size={14} />}>New connection</PrimaryButton>
       </PageHead>
-      <PreviewNote issue={23}>Links you draw here are a plan for now: agents can't use them until the connections API ships in</PreviewNote>
+      {!live && <PreviewNote issue={23}>In the browser preview, links are a sample. In the app, linked agents message each other with</PreviewNote>}
 
       {suggestions.length > 0 && (
         <div style={{ marginBottom: 16 }}>
@@ -186,9 +215,10 @@ export function Connections() {
                 <td><span className="badge">{c.kind}</span></td>
                 <td className="mono">{c.protocol}</td>
                 <td className="mono dim">{c.status === "up" ? `${c.latencyMs} ms` : ""}</td>
-                <td><Status value={c.status} /></td>
-                <td style={{ textAlign: "right" }}>
-                  <button className="btn ghost icon danger" aria-label="Remove link" onClick={() => dispatch({ type: "removeConnection", id: c.id })}><Trash2 size={13} /></button>
+                <td title={c.reason}><Status value={c.status === "unknown" ? "checking" : c.status} />{c.reason && <div className="faint small">{c.reason}</div>}</td>
+                <td style={{ textAlign: "right", whiteSpace: "nowrap" }}>
+                  {live && <button className="btn ghost sm" onClick={() => api.connectionTest(c.ns, c.id).then((l) => { toast(l.status === "up" ? `Up, ${l.latency_ms} ms` : `Down: ${l.reason}`, l.status === "up" ? "ok" : "warn"); reload(); }).catch((e) => toast(errorMessage(e), "err"))}>Test</button>}
+                  <button className="btn ghost icon danger" aria-label="Remove link" onClick={() => (live ? api.connectionDelete(c.ns, c.id).then(reload).catch((e) => toast(errorMessage(e), "err")) : dispatch({ type: "removeConnection", id: c.id }))}><Trash2 size={13} /></button>
                 </td>
               </tr>
             ))}
@@ -212,7 +242,8 @@ const KINDS: { id: ConnectionKind; label: string; hint: string }[] = [
 function NewConnection({ seed, onClose }: { seed: { from?: string; to?: string }; onClose: () => void }) {
   const { state, dispatch } = useStore();
   const toast = useToast();
-  const { agents, integrations, connections } = useNamespaced();
+  const { agents, integrations } = useNamespaced();
+  const { links: connections, live, reload } = useLinks();
   const isLinked = (x: string, y: string) => connections.some((c) => (c.from === x && c.to === y) || (c.from === y && c.to === x));
   // Start on the first pair that isn't linked yet, so the form opens ready to submit.
   const firstPair = agents.flatMap((x) => agents.filter((y) => y.id !== x.id && !isLinked(x.id, y.id)).map((y) => [x.id, y.id]))[0];
@@ -266,6 +297,18 @@ function NewConnection({ seed, onClose }: { seed: { from?: string; to?: string }
       if (!it.agents.includes(from)) dispatch({ type: "toggleIntegrationAgent", id: to, agentId: from });
       toast(`${fromAgent?.name} can now use ${it.name}`);
       return onClose();
+    }
+    if (live) {
+      // host:port, from a URL if one was given.
+      const address = remote.trim().replace(/^https?:\/\/([^/]+).*$/, (_m, h: string) => (h.includes(":") ? h : `${h}:${remote.trim().startsWith("https") ? 443 : 80}`));
+      api.connectionCreate(state.ns, { from_agent: from, to_agent: isRemote ? undefined : to, remote: isRemote ? address : undefined, kind, protocol, two_way: twoWay })
+        .then((l) => {
+          toast(l.status === "up" ? `Linked ${fromAgent?.name} to ${isRemote ? address : toAgent?.name}` : `Linked, but down for now: ${l.reason}`, l.status === "up" ? "ok" : "warn");
+          reload();
+          onClose();
+        })
+        .catch((e) => toast(errorMessage(e), "err"));
+      return;
     }
     dispatch({
       type: "addConnection",
@@ -346,6 +389,9 @@ function NewConnection({ seed, onClose }: { seed: { from?: string; to?: string }
         </>
       )}
 
+      {live ? (
+        <p className="faint small" style={{ margin: "4px 0 0" }}>KALYPSO checks the link as soon as it's made, then every 10 seconds.</p>
+      ) : (
       <div className="row small" style={{ minHeight: 26 }}>
         <button className="btn sm" disabled={test === "running"} onClick={runTest}>
           {test === "running" ? <Loader2 size={12} className="spin" /> : null} Test connection
@@ -353,6 +399,7 @@ function NewConnection({ seed, onClose }: { seed: { from?: string; to?: string }
         {test === "ok" && <span className="dim">Reachable, {latency} ms round trip.</span>}
         {test === "fail" && <span className="field-error">Could not reach {remote}. Check the address and firewall.</span>}
       </div>
+      )}
 
       <ModalActions onCancel={onClose} onConfirm={create} confirm={isIntegration ? "Grant access" : "Connect"} />
     </Modal>

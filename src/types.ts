@@ -98,8 +98,10 @@ export interface Connection {
   to: string; // agent id
   kind: ConnectionKind;
   protocol: "a2a" | "mcp" | "http" | "grpc";
-  status: "up" | "down";
+  status: "up" | "down" | "unknown";
   latencyMs: number;
+  /** Why it is down. */
+  reason?: string;
   twoWay?: boolean;
   remote?: string; // set when `to` is an address outside this machine
 }

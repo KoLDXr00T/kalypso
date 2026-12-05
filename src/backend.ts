@@ -66,6 +66,8 @@ import type { AgentSession } from "./bindings/AgentSession";
 import type { MetricsRange } from "./bindings/MetricsRange";
 import type { MetricsTick } from "./bindings/MetricsTick";
 import type { CleanupReport } from "./bindings/CleanupReport";
+import type { Link as LinkRecord } from "./bindings/Link";
+import type { NewLink } from "./bindings/NewLink";
 
 // Calls into the Rust core (src-tauri/src/ipc.rs). In a plain browser
 // (`npm run dev`) there is no core, and the app runs on mock data instead.
@@ -198,6 +200,10 @@ export const api = {
   metricsQuery: (ns: string, keys: string[], minutes: number, points: number) => invoke<MetricsRange>("metrics_query", { ns, keys, minutes, points }),
   cleanupReport: (ns: string, days: number) => invoke<CleanupReport>("cleanup_report", { ns, days }),
   cleanupSet: (ns: string, off: string[]) => invoke<void>("cleanup_set", { ns, off }),
+  connectionList: (ns: string) => invoke<LinkRecord[]>("connection_list", { ns }),
+  connectionCreate: (ns: string, link: NewLink) => invoke<LinkRecord>("connection_create", { ns, link }),
+  connectionTest: (ns: string, id: string) => invoke<LinkRecord>("connection_test", { ns, id }),
+  connectionDelete: (ns: string, id: string) => invoke<void>("connection_delete", { ns, id }),
   sandboxProviders: () => invoke<ProviderInfo[]>("sandbox_providers"),
   sandboxList: (ns: string) => invoke<SandboxRecord[]>("sandbox_list", { ns }),
   sandboxCreate: (ns: string, spec: NewSandbox) => invoke<SandboxRecord>("sandbox_create", { ns, spec }),
@@ -261,6 +267,8 @@ export const onUsage = (fn: (e: UsageEvent) => void) => listen<UsageEvent>("usag
 
 /** The current minute's numbers per namespace, every 2 s (src-tauri/src/events.rs, #21). */
 export const onMetricsTick = (fn: (t: MetricsTick) => void) => listen<MetricsTick>("metrics://tick", (e) => fn(e.payload));
+/** A namespace's links went up or down (src-tauri/src/events.rs, #23). */
+export const onLinksChanged = (fn: (ns: string) => void) => listen<string>("links://changed", (e) => fn(e.payload));
 
 /** Budget caps reached or crossed (src-tauri/src/budget.rs). Also shown as desktop notifications. */
 export const onBudgetAlert = (fn: (e: BudgetAlert) => void) => listen<BudgetAlert>("budget://alert", (e) => fn(e.payload));

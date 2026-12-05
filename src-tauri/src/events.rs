@@ -287,3 +287,26 @@ pub fn spawn_metrics(app: AppHandle) {
         }
     });
 }
+
+/// A namespace's links changed state (#23); the payload is the namespace.
+pub const LINKS_CHANGED: &str = "links://changed";
+
+/// Check every link every 10 s and tell the UI when one goes up or down (#23).
+pub fn spawn_links(app: AppHandle) {
+    tauri::async_runtime::spawn(async move {
+        loop {
+            let db = app.state::<AppState>().db.clone();
+            let mut changed = std::collections::BTreeSet::new();
+            for link in crate::links::all(&db).unwrap_or_default() {
+                let c = crate::links::check(&db, &link).await;
+                if crate::links::record(&db, &link, &c).unwrap_or(false) {
+                    changed.insert(link.ns.clone());
+                }
+            }
+            for ns in changed {
+                let _ = app.emit(LINKS_CHANGED, &ns);
+            }
+            tokio::time::sleep(crate::links::HEARTBEAT).await;
+        }
+    });
+}
