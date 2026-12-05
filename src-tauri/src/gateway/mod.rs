@@ -258,6 +258,9 @@ pub struct UsageTotals {
     pub cache_read: i64,
     #[ts(type = "number")]
     pub cost_micros: i64,
+    /// Output tokens spent thinking (part of `output_tokens`).
+    #[ts(type = "number")]
+    pub reasoning_tokens: i64,
 }
 
 #[derive(Debug, Clone, Serialize, TS)]
@@ -292,7 +295,7 @@ pub struct UsageSummary {
 }
 
 const TOTALS: &str = "count(*), sum(status >= 400), coalesce(sum(input_tokens), 0), coalesce(sum(output_tokens), 0),
-    coalesce(sum(cache_write), 0), coalesce(sum(cache_read), 0), coalesce(sum(cost_micros), 0)";
+    coalesce(sum(cache_write), 0), coalesce(sum(cache_read), 0), coalesce(sum(cost_micros), 0), coalesce(sum(reasoning_tokens), 0)";
 
 fn totals(r: &rusqlite::Row, at: usize) -> rusqlite::Result<UsageTotals> {
     Ok(UsageTotals {
@@ -303,6 +306,7 @@ fn totals(r: &rusqlite::Row, at: usize) -> rusqlite::Result<UsageTotals> {
         cache_write: r.get(at + 4)?,
         cache_read: r.get(at + 5)?,
         cost_micros: r.get(at + 6)?,
+        reasoning_tokens: r.get(at + 7)?,
     })
 }
 
