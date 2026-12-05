@@ -1012,3 +1012,18 @@ pub async fn kx_undo(s: State<'_, AppState>, ns: String, id: String) -> Result<c
     let cx = crate::kx_changes::Ctx { db: &s.db, vault: &s.vault, rt: &s.rt, sup: &s.agents, board: &s.board };
     crate::kx_changes::undo(&cx, &ns, &id).await
 }
+
+// ---------- Monitoring (#21) ----------
+
+/// `keys` over the last `minutes` minutes, in `points` buckets; the live minute follows on `metrics://tick`.
+#[tauri::command]
+pub fn metrics_query(
+    s: State<'_, AppState>,
+    ns: String,
+    keys: Vec<String>,
+    minutes: i64,
+    points: usize,
+) -> Result<crate::metrics::MetricsRange> {
+    ensure_ns(&s, &ns)?;
+    crate::metrics::query(&s.db, &ns, &keys, minutes, points)
+}

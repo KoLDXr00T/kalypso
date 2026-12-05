@@ -28,6 +28,15 @@ pub struct ProviderInfo {
     pub remote: bool,
 }
 
+/// What a sandbox is using right now, for monitoring (#21).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct SandboxStats {
+    /// CPU in use, in percent of one core (two busy cores are 200).
+    pub cpu_pct: f64,
+    /// Memory in use, in bytes, without the page cache.
+    pub mem_bytes: u64,
+}
+
 /// A running command's stdout and stdin, for byte streams such as port forwards.
 pub struct ExecStream {
     pub output: BoxStream<'static, std::io::Result<Vec<u8>>>,
@@ -97,6 +106,11 @@ pub trait SandboxProvider: Send + Sync + 'static {
     }
 
     async fn exit_code(&self, _handle: &str) -> Result<Option<i64>> {
+        Ok(None)
+    }
+
+    /// CPU and memory in use, or `None` when the provider can't tell.
+    async fn stats(&self, _ns: &str, _id: &str) -> Result<Option<SandboxStats>> {
         Ok(None)
     }
 

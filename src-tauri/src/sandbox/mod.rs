@@ -15,7 +15,7 @@ use ts_rs::TS;
 #[cfg(test)]
 pub(crate) use oci::container_name;
 pub use oci::network_name;
-pub use provider::{ExecStream, ProviderInfo, SandboxProvider};
+pub use provider::{ExecStream, ProviderInfo, SandboxProvider, SandboxStats};
 
 use crate::error::{KalypsoError, Result};
 use crate::store::Db;
@@ -337,6 +337,11 @@ pub async fn refresh(db: &Db, rt: &Runtime, ns: &str, id: &str) -> Result<Sandbo
     let status = provider_for(rt, &rec)?.status(ns, id).await?;
     set_status(db, id, status, None)?;
     get(db, ns, id)
+}
+
+/// What a running sandbox uses right now (#21), or `None` when its provider can't tell.
+pub async fn stats(rt: &Runtime, rec: &SandboxRecord) -> Result<Option<SandboxStats>> {
+    provider_for(rt, rec)?.stats(&rec.ns, &rec.id).await
 }
 
 /// Where files you attach in a chat land in a sandbox.

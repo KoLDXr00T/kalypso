@@ -63,6 +63,8 @@ import type { SecretMeta } from "./bindings/SecretMeta";
 import type { Action } from "./store";
 import type { Agent, Namespace, Policy, Sandbox, Secret } from "./types";
 import type { AgentSession } from "./bindings/AgentSession";
+import type { MetricsRange } from "./bindings/MetricsRange";
+import type { MetricsTick } from "./bindings/MetricsTick";
 
 // Calls into the Rust core (src-tauri/src/ipc.rs). In a plain browser
 // (`npm run dev`) there is no core, and the app runs on mock data instead.
@@ -192,6 +194,7 @@ export const api = {
   agentRuns: (ns: string, id: string, limit = 50) => invoke<AgentRun[]>("agent_runs", { ns, id, limit }),
   agentEvents: (ns: string, runId: string, after = 0) => invoke<AgentEvent[]>("agent_events", { ns, runId, after }),
   usageSummary: (ns: string | null, days: number) => invoke<UsageSummary>("usage_summary", { ns, days }),
+  metricsQuery: (ns: string, keys: string[], minutes: number, points: number) => invoke<MetricsRange>("metrics_query", { ns, keys, minutes, points }),
   sandboxProviders: () => invoke<ProviderInfo[]>("sandbox_providers"),
   sandboxList: (ns: string) => invoke<SandboxRecord[]>("sandbox_list", { ns }),
   sandboxCreate: (ns: string, spec: NewSandbox) => invoke<SandboxRecord>("sandbox_create", { ns, spec }),
@@ -252,6 +255,9 @@ export const onEngine = (fn: (kind: string) => void) => listen<string>("core://e
 
 /** Every model request metered by the gateway (src-tauri/src/events.rs). */
 export const onUsage = (fn: (e: UsageEvent) => void) => listen<UsageEvent>("usage://event", (e) => fn(e.payload));
+
+/** The current minute's numbers per namespace, every 2 s (src-tauri/src/events.rs, #21). */
+export const onMetricsTick = (fn: (t: MetricsTick) => void) => listen<MetricsTick>("metrics://tick", (e) => fn(e.payload));
 
 /** Budget caps reached or crossed (src-tauri/src/budget.rs). Also shown as desktop notifications. */
 export const onBudgetAlert = (fn: (e: BudgetAlert) => void) => listen<BudgetAlert>("budget://alert", (e) => fn(e.payload));
