@@ -762,3 +762,15 @@ button.repo-row:hover, button.repo-row:focus-visible { background: var(--hover);
 .task-failed { display: flex; align-items: center; gap: 5px; color: var(--err) !important; }
 .crash-detail { max-width: 560px; margin: 4px auto 12px; padding: 8px 12px; border-radius: 8px; background: var(--card); color: var(--text-2); font: 12px/1.5 var(--mono); white-space: pre-wrap; overflow-wrap: anywhere; text-align: left; }
 .pop-sep { height: 1px; margin: 4px 0; background: var(--border); }
+
+/* The voice welcome: a quiet card bottom-right, and the sidebar item its current line names. */
+.voice-welcome { position: fixed; right: 20px; bottom: 44px; z-index: 40; display: flex; align-items: center; gap: 12px; width: min(440px, calc(100vw - 40px)); padding: 12px 12px 12px 14px; background: var(--card); border: 1px solid var(--border); border-radius: 10px; box-shadow: 0 8px 28px rgb(0 0 0 / 0.18); animation: vw-in 0.4s cubic-bezier(0.16, 1, 0.3, 1); }
+.voice-welcome-body { flex: 1; min-width: 0; }
+.voice-welcome-body b { font-size: 12.5px; font-weight: 600; }
+.voice-welcome-body p { margin: 2px 0 0; font-size: 12.5px; color: var(--text-2); line-height: 1.45; }
+.voice-welcome-orb { flex: none; display: grid; place-items: center; width: 30px; height: 30px; border-radius: 50%; border: 1px solid var(--border); color: var(--text-3); }
+.voice-welcome-orb.on { color: var(--accent-hi); border-color: var(--accent-hi); animation: vw-breathe 1.6s ease-in-out infinite; }
+.nav-item.tour-lit { color: var(--text); background: color-mix(in srgb, var(--accent) 22%, transparent); box-shadow: inset 2px 0 0 var(--accent-hi); transition: background 0.3s, box-shadow 0.3s; }
+@keyframes vw-in { from { opacity: 0; transform: translateY(8px); } }
+@keyframes vw-breathe { 50% { transform: scale(1.08); } }
+@media (prefers-reduced-motion: reduce) { .voice-welcome, .voice-welcome-orb.on { animation: none; } }

@@ -135,6 +135,7 @@ export function Sidebar({ rail = false, hidden = false }: { rail?: boolean; hidd
                 <button
                   key={id}
                   className={`nav-item ${state.view === id ? "active" : ""}`}
+                  data-nav={id}
                   aria-current={state.view === id ? "page" : undefined}
                   aria-label={counts[id] ? `${label}, ${counts[id]}` : label}
                   title={rail ? (counts[id] ? `${label} (${counts[id]})` : label) : undefined}

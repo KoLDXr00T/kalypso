@@ -1,5 +1,6 @@
 import { GitLabAccounts } from "./GitLabAccounts";
 import { GitHubAccounts } from "./GitHubAccounts";
+import { replayWelcome } from "../components/VoiceWelcome";
 import { checkForUpdates } from "../components/UpdateNotice";
 import { openSetup } from "./Setup";
 import { useCallback, useEffect, useState } from "react";
@@ -105,6 +106,9 @@ function Preferences() {
             <option value="last">The last one I used</option>
             {state.namespaces.map((n) => <option key={n.id} value={n.id}>{n.name}</option>)}
           </select>
+        </Setting>
+        <Setting title="Voice welcome" desc="A 36-second spoken tour of where things are. It plays once on first start.">
+          <button className="btn sm" onClick={replayWelcome}>Play again</button>
         </Setting>
         <Setting title="Reduce motion" desc="Turns off animations and transitions. Also follows your system setting.">
           <Toggle on={p.reduceMotion} onChange={(v) => set({ reduceMotion: v })} label="Reduce motion" />

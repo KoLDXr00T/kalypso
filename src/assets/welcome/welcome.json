@@ -1,0 +1,50 @@
+[
+ {
+  "at": 0.25,
+  "end": 2.07,
+  "view": null,
+  "text": "Welcome to KALYPSO."
+ },
+ {
+  "at": 2.52,
+  "end": 7.81,
+  "view": "chat",
+  "text": "Start in Ask. Tell me what you need, and I'll plan the work and hand it to your crew."
+ },
+ {
+  "at": 8.26,
+  "end": 12.83,
+  "view": "agents",
+  "text": "Your crew lives here. Each agent works in its own sandbox."
+ },
+ {
+  "at": 13.28,
+  "end": 16.88,
+  "view": "policies",
+  "text": "Rules check every tool call, in plain language."
+ },
+ {
+  "at": 17.33,
+  "end": 22.0,
+  "view": "secrets",
+  "text": "The Vault keeps your keys. Agents only ever see stand-ins."
+ },
+ {
+  "at": 22.45,
+  "end": 25.73,
+  "view": "budget",
+  "text": "Spend shows every token, with a hard cap."
+ },
+ {
+  "at": 26.18,
+  "end": 29.66,
+  "view": "registry",
+  "text": "And the Toolkit gives agents new tools in one click."
+ },
+ {
+  "at": 30.11,
+  "end": 34.15,
+  "view": null,
+  "text": "Press Control K to find anything. Let's get to work."
+ }
+]
