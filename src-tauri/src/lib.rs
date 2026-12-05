@@ -194,6 +194,7 @@ pub fn register<R: tauri::Runtime>(builder: tauri::Builder<R>) -> tauri::Builder
         ipc::chat_settings_get,
         ipc::chat_settings_set,
         ipc::memory_list,
+        ipc::memory_graph,
         ipc::memory_add,
         ipc::memory_edit,
         ipc::memory_delete,

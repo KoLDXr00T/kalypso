@@ -277,6 +277,130 @@ pub fn index(db: &Db, ns: &str, agent_id: &str, task: &str) -> Result<(Vec<(Stri
     Ok((out, all.len()))
 }
 
+// ---------- The memory graph (Memory page) ----------
+
+/// Words too common to say two memories are about the same thing.
+const STOP: &[&str] = &[
+    "the", "and", "for", "with", "this", "that", "are", "was", "from", "into", "onto", "not", "but", "you", "your", "our", "its", "it's",
+    "has", "have", "had", "use", "uses", "used", "run", "runs", "can", "will", "should", "when", "then", "than", "them", "they", "all",
+    "any", "only", "one", "two", "via", "per", "out", "off", "also", "more", "most", "some", "such", "each", "after", "before", "over",
+];
+/// Links each memory keeps: its strongest few, so the graph stays readable.
+const LINKS_PER_NODE: usize = 3;
+/// How alike two memories must be to be linked (0 to 1).
+const LINK_MIN: f64 = 0.12;
+/// The most memories drawn, newest first.
+const GRAPH_MAX: usize = 400;
+
+#[derive(Debug, Clone, PartialEq, Serialize, TS)]
+#[ts(export)]
+pub struct GraphNode {
+    pub id: String,
+    /// "memory" or "agent".
+    pub kind: String,
+    /// The abstract for a memory, the name for an agent.
+    pub label: String,
+    /// For a memory: "namespace" or "agent".
+    pub scope: Option<String>,
+    /// How big to draw it: times recalled, plus one.
+    pub weight: u32,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, TS)]
+#[ts(export)]
+pub struct GraphEdge {
+    pub from: String,
+    pub to: String,
+    /// "related" (memory to memory) or "saved" (agent to the memories it saved).
+    pub kind: String,
+    /// 0 to 1.
+    pub strength: f32,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, TS)]
+#[ts(export)]
+pub struct MemoryGraph {
+    pub nodes: Vec<GraphNode>,
+    pub edges: Vec<GraphEdge>,
+}
+
+/// Memories as a network: each linked to the few others that share the most distinctive words
+/// (rarer words count more), and to the agent that saved it.
+pub fn graph(db: &Db, ns: &str) -> Result<MemoryGraph> {
+    let mems: Vec<Memory> = list(db, ns, Viewer::User, None, None)?.into_iter().take(GRAPH_MAX).collect();
+    let agents = crate::agent::list(db, ns)?;
+    let terms: Vec<std::collections::HashSet<String>> = mems
+        .iter()
+        .map(|m| {
+            words(&format!("{} {}", m.summary, m.text))
+                .into_iter()
+                .filter(|w| w.chars().count() > 2 && !STOP.contains(&w.as_str()))
+                .collect()
+        })
+        .collect();
+    // Rarer words say more: weight each by how few memories use it.
+    let mut df: std::collections::HashMap<&str, usize> = std::collections::HashMap::new();
+    for t in &terms {
+        for w in t {
+            *df.entry(w.as_str()).or_default() += 1;
+        }
+    }
+    let n = mems.len().max(1) as f64;
+    let idf = |w: &str| (n / df.get(w).copied().unwrap_or(1) as f64).ln() + 1.0;
+    let mass: Vec<f64> = terms.iter().map(|t| t.iter().map(|w| idf(w)).sum::<f64>()).collect();
+    let mut best: Vec<Vec<(usize, f64)>> = vec![Vec::new(); mems.len()];
+    for i in 0..mems.len() {
+        for j in (i + 1)..mems.len() {
+            let shared: f64 = terms[i].intersection(&terms[j]).map(|w| idf(w)).sum();
+            if shared == 0.0 {
+                continue;
+            }
+            let score = shared / (mass[i] * mass[j]).sqrt();
+            if score >= LINK_MIN {
+                best[i].push((j, score));
+                best[j].push((i, score));
+            }
+        }
+    }
+    let mut edges = Vec::new();
+    let mut seen = std::collections::HashSet::new();
+    for (i, list) in best.iter_mut().enumerate() {
+        list.sort_by(|a, b| b.1.total_cmp(&a.1));
+        for &(j, score) in list.iter().take(LINKS_PER_NODE) {
+            if seen.insert((i.min(j), i.max(j))) {
+                edges.push(GraphEdge {
+                    from: mems[i].id.clone(),
+                    to: mems[j].id.clone(),
+                    kind: "related".into(),
+                    strength: score.min(1.0) as f32,
+                });
+            }
+        }
+    }
+    let mut nodes: Vec<GraphNode> = mems
+        .iter()
+        .map(|m| GraphNode {
+            id: m.id.clone(),
+            kind: "memory".into(),
+            label: if m.summary.is_empty() { abstract_of(&m.text) } else { m.summary.clone() },
+            scope: Some(m.scope.clone()),
+            weight: m.recalled + 1,
+        })
+        .collect();
+    // Agents, linked to what they saved (by owner for private memories, by name otherwise).
+    for a in &agents {
+        let saved: Vec<&Memory> = mems.iter().filter(|m| m.agent_id.as_deref() == Some(a.id.as_str()) || m.source == a.name).collect();
+        if saved.is_empty() {
+            continue;
+        }
+        nodes.push(GraphNode { id: a.id.clone(), kind: "agent".into(), label: a.name.clone(), scope: None, weight: saved.len() as u32 });
+        for m in saved {
+            edges.push(GraphEdge { from: a.id.clone(), to: m.id.clone(), kind: "saved".into(), strength: 0.3 });
+        }
+    }
+    Ok(MemoryGraph { nodes, edges })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -361,5 +485,32 @@ mod tests {
         assert_eq!(abstract_of("Use pnpm. Never npm in this repo.\nmore"), "Use pnpm.");
         assert_eq!(abstract_of(&"x".repeat(300)).chars().count(), MAX_ABSTRACT);
         assert_eq!(fts_query("a \"b\" .env/x"), Some("\"env/x\"".into()));
+    }
+    #[test]
+    fn the_graph_links_memories_about_the_same_thing_and_their_agents() {
+        let db = db();
+        let a = remember(
+            &db,
+            "work",
+            Some(("a1", "scout")),
+            "Deploys go through the release workflow in .github/workflows/release.yml",
+            None,
+            false,
+        )
+        .unwrap()
+        .memory;
+        let b = remember(&db, "work", Some(("a1", "scout")), "The release workflow needs RELEASE_TOKEN from the vault", None, false)
+            .unwrap()
+            .memory;
+        let c = remember(&db, "work", None, "Ana prefers short pull request descriptions", None, false).unwrap().memory;
+        let g = graph(&db, "work").unwrap();
+        let related: Vec<(&str, &str)> = g.edges.iter().filter(|e| e.kind == "related").map(|e| (e.from.as_str(), e.to.as_str())).collect();
+        assert!(related.contains(&(a.id.as_str(), b.id.as_str())) || related.contains(&(b.id.as_str(), a.id.as_str())), "{related:?}");
+        assert!(!related.iter().any(|(x, y)| *x == c.id || *y == c.id), "unrelated memories stay apart");
+        let scout = g.nodes.iter().find(|n| n.kind == "agent").unwrap();
+        assert_eq!((scout.label.as_str(), scout.weight), ("scout", 2));
+        assert_eq!(g.edges.iter().filter(|e| e.kind == "saved").count(), 2);
+        assert_eq!(g.nodes.iter().filter(|n| n.kind == "memory").count(), 3);
+        assert!(graph(&db, "lab").unwrap().nodes.is_empty());
     }
 }

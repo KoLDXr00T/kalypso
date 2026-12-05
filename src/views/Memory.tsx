@@ -3,10 +3,44 @@ import { Brain, Pencil, Plus, Search, Trash2 } from "lucide-react";
 import { api, errorMessage, isLive } from "../backend";
 import type { Memory as MemoryRecord } from "../bindings/Memory";
 import { EmptyState, PageHead, Skeleton } from "../components/ui";
+import { MemoryGraph } from "../components/MemoryGraph";
+import type { MemoryGraph as GraphData } from "../bindings/MemoryGraph";
 import { useNamespaced, useStore, useToast } from "../store";
 import "../styles/pages.css";
 
 type Scope = "all" | "namespace" | "agent";
+
+/** What the browser preview draws: a small crew's memories, three topics and one stray fact. */
+const SAMPLE_GRAPH: GraphData = (() => {
+  const mem = (id: string, label: string, scope = "namespace", weight = 1) => ({ id, kind: "memory", label, scope, weight });
+  const nodes = [
+    mem("m1", "Releases go through the tag workflow", "namespace", 6),
+    mem("m2", "The release workflow needs RELEASE_TOKEN from the vault", "namespace", 3),
+    mem("m3", "Never push to main; open a pull request", "namespace", 5),
+    mem("m4", "Pull requests need one approval and green CI", "namespace", 2),
+    mem("m5", "The billing tests read STRIPE_TEST_KEY", "namespace", 4),
+    mem("m6", "Billing webhooks retry three times", "namespace", 2),
+    mem("m7", "The flaky login test races the session check", "agent", 3),
+    mem("m8", "Run the slow test suite last", "agent", 1),
+    mem("m9", "The API runs on port 8081 in development", "namespace", 2),
+    mem("m10", "The frontend proxies /api to port 8081", "namespace", 1),
+    mem("m11", "Ana prefers short pull request descriptions", "namespace", 2),
+    mem("m12", "Deploys happen on Fridays only", "namespace", 3),
+    { id: "a1", kind: "agent", label: "scout", scope: null, weight: 5 },
+    { id: "a2", kind: "agent", label: "coder", scope: null, weight: 4 },
+    { id: "a3", kind: "agent", label: "kalypso", scope: null, weight: 3 },
+  ];
+  const rel = (from: string, to: string, strength: number) => ({ from, to, kind: "related", strength });
+  const saved = (from: string, to: string) => ({ from, to, kind: "saved", strength: 0.3 });
+  const edges = [
+    rel("m1", "m2", 0.7), rel("m1", "m12", 0.45), rel("m3", "m4", 0.6), rel("m4", "m11", 0.35), rel("m1", "m3", 0.25),
+    rel("m5", "m6", 0.55), rel("m7", "m8", 0.4), rel("m9", "m10", 0.75), rel("m6", "m9", 0.15),
+    saved("a1", "m1"), saved("a1", "m2"), saved("a1", "m5"), saved("a1", "m7"), saved("a1", "m8"),
+    saved("a2", "m6"), saved("a2", "m9"), saved("a2", "m10"), saved("a2", "m3"),
+    saved("a3", "m11"), saved("a3", "m12"), saved("a3", "m4"),
+  ];
+  return { nodes, edges } as GraphData;
+})();
 
 /** UTC "YYYY-MM-DD HH:MM:SS" from the core, as a local date. */
 const day = (ts: string) => new Date(`${ts.replace(" ", "T")}Z`).toLocaleDateString([], { day: "numeric", month: "short" });
@@ -28,6 +62,22 @@ export function Memory() {
   const [adding, setAdding] = useState(false);
   const [draft, setDraft] = useState("");
   const [editing, setEditing] = useState<{ id: string; text: string } | null>(null);
+  // List or Graph, remembered on this computer.
+  const [mode, setModeState] = useState<"list" | "graph">(() => { try { return localStorage.getItem("kalypso.memory.view") === "graph" ? "graph" : "list"; } catch { return "list"; } });
+  const setMode = (m: "list" | "graph") => { setModeState(m); try { localStorage.setItem("kalypso.memory.view", m); } catch { /* private window */ } };
+  const [graph, setGraph] = useState<GraphData | null>(live ? null : SAMPLE_GRAPH);
+  useEffect(() => {
+    if (!live || mode !== "graph") return;
+    api.memoryGraph(state.ns).then(setGraph).catch((e) => toast(errorMessage(e), "err"));
+  }, [state.ns, mode, live]);
+  // A memory clicked in the graph opens in the list, found by its id.
+  const openFromGraph = (id: string) => {
+    if (!live) return toast("In the app, this opens the memory to read and edit.");
+    setScope("all");
+    setAgent("");
+    setQuery(id);
+    setMode("list");
+  };
 
   const load = () => {
     if (!live) return;
@@ -55,8 +105,22 @@ export function Memory() {
   return (
     <>
       <PageHead title="Memory" subtitle="What agents keep across runs. Shared memories reach every agent here; private ones stay with the agent that saved them.">
+        <div className="segmented">
+          <button className={mode === "list" ? "active" : ""} onClick={() => setMode("list")}>List</button>
+          <button className={mode === "graph" ? "active" : ""} onClick={() => setMode("graph")}>Graph</button>
+        </div>
         {live && <button className="btn primary" onClick={() => setAdding(true)}><Plus size={14} /> Add memory</button>}
       </PageHead>
+
+      {mode === "graph" && (
+        !graph ? <Skeleton rows={4} />
+        : graph.nodes.length === 0 ? <EmptyState icon={Brain} title="Nothing to draw yet">The graph fills in as agents remember things.</EmptyState>
+        : <>
+            {!live && <p className="faint small" style={{ margin: "0 0 10px" }}>Sample memories. In the app, this is what your agents actually know.</p>}
+            <MemoryGraph graph={graph} onOpen={openFromGraph} />
+          </>
+      )}
+      {mode === "list" && <>
 
       <div className="row" style={{ gap: 10, marginBottom: 14, flexWrap: "wrap" }}>
         <label className="input-search" style={{ flex: "1 1 240px" }}>
@@ -133,6 +197,7 @@ export function Memory() {
           </table>
         </div>
       )}
+      </>}
     </>
   );
 }

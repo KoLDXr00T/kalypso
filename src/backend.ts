@@ -70,6 +70,7 @@ import type { Link as LinkRecord } from "./bindings/Link";
 import type { NewLink } from "./bindings/NewLink";
 import type { Changes as ChangesRecord } from "./bindings/Changes";
 import type { ChangedFile } from "./bindings/ChangedFile";
+import type { MemoryGraph } from "./bindings/MemoryGraph";
 
 // Calls into the Rust core (src-tauri/src/ipc.rs). In a plain browser
 // (`npm run dev`) there is no core, and the app runs on mock data instead.
@@ -186,6 +187,7 @@ export const api = {
   promptDelete: (ns: string, id: string) => invoke<void>("prompt_delete", { ns, id }),
   chatSettingsGet: (ns: string) => invoke<ChatSettings>("chat_settings_get", { ns }),
   chatSettingsSet: (ns: string, settings: ChatSettings) => invoke<ChatSettings>("chat_settings_set", { ns, settings }),
+  memoryGraph: (ns: string) => invoke<MemoryGraph>("memory_graph", { ns }),
   memoryList: (ns: string, scope?: string, agent?: string, query?: string) => invoke<Memory[]>("memory_list", { ns, scope, agent, query }),
   memoryAdd: (ns: string, text: string, about?: string) => invoke<Memory>("memory_add", { ns, text, about }),
   memoryEdit: (ns: string, id: string, text: string, about?: string) => invoke<Memory>("memory_edit", { ns, id, text, about }),

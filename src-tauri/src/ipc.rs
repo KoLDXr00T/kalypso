@@ -1138,3 +1138,10 @@ pub async fn changes_commit_files(
     ensure_ns(&s, &ns)?;
     crate::changes::commit_files(&s.db, &s.vault, &s.github, &ns, &repo, &sha).await
 }
+
+/// Memories as a network for the Memory page's graph (#129).
+#[tauri::command]
+pub fn memory_graph(s: State<'_, AppState>, ns: String) -> Result<crate::memory::MemoryGraph> {
+    ensure_ns(&s, &ns)?;
+    crate::memory::graph(&s.db, &ns)
+}

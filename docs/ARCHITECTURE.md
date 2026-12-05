@@ -278,6 +278,7 @@ Deleting a default is respected. Spend and runaway runs are handled by budgets (
 - **Recall:** BM25 over text and abstract. It finds exact identifiers and paths (`STRIPE_TEST_KEY`) and word forms (deploys → deploy). Semantic search with a local embedding model, merged with BM25, is the next step.
 - **Clean writes:** saving something whose words mostly match a memory the agent can see in the same scope (70% or more) updates that memory instead of adding a near-copy. Every change is audited.
 - **Routes:** `/_kalypso/memory` (list, save), `/_kalypso/memory/recall?q=`, `/_kalypso/memory/{id}` (update, forget). They're served on the sandbox socket to any agent. The agent is identified by its sandbox key and, when several share a sandbox, the `x-kalypso-agent` header the CLI sends. Chat settings → Memory turns memory off for every agent.
+- **Graph:** the Memory page's Graph view (`memory_graph`, the user's own command; agents recall instead) links memories that share uncommon words (IDF-weighted, the 3 strongest links per memory, score 0.12 or more) and each agent to what it saved, up to 400 memories. The view groups linked memories into labelled topics; above 250 memories, zoomed out, each topic is one bubble and clicking it opens its memories.
 - **A repository's own instructions:** `AGENTS.md` reaches the prompt on both runtimes. `CLAUDE.md` is read by the Claude SDK itself, and the OpenAI-compatible runner adds it too.
 
 ### 4.13 Integrations and brains

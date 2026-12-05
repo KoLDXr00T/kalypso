@@ -82,3 +82,18 @@
 .input-search { position: relative; display: flex; align-items: center; }
 .input-search svg { position: absolute; left: 10px; color: var(--text-3); pointer-events: none; }
 .input-search .input { width: 100%; padding-left: 30px; }
+
+/* Memory graph (#129): a living network in a quiet HUD frame. */
+.mem-graph { overflow: hidden; }
+.mem-graph-hud { display: flex; align-items: center; gap: 16px; padding: 10px 16px; border-bottom: 1px solid var(--line); font: 500 10.5px/1 var(--mono, ui-monospace, monospace); letter-spacing: 0.08em; color: var(--text-3); }
+.mem-graph-hud b { margin-left: 4px; font-weight: 600; color: var(--text); }
+.mem-graph-hud .dot { display: inline-block; width: 7px; height: 7px; margin-right: 7px; border-radius: 50%; vertical-align: -0.5px; }
+.mem-graph-hud .dot.shared { background: var(--accent-hi); }
+.mem-graph-hud .dot.private { border: 1.4px dashed var(--accent-hi); }
+.mem-graph-hud .hex { display: inline-block; width: 9px; height: 8px; margin-right: 7px; vertical-align: -0.5px; background: var(--text); clip-path: polygon(25% 0, 75% 0, 100% 50%, 75% 100%, 25% 100%, 0 50%); }
+.mem-graph-canvas { position: relative; height: min(70vh, 660px); touch-action: none; }
+.mem-graph-canvas canvas { display: block; cursor: grab; }
+.mem-graph-tip { position: absolute; z-index: 2; max-width: 300px; padding: 9px 11px; border: 1px solid var(--line); border-left: 2px solid var(--accent-hi); border-radius: 6px; background: var(--card); pointer-events: none; }
+.mem-graph-tip-head { margin-bottom: 5px; font: 500 9.5px/1.3 var(--mono, ui-monospace, monospace); letter-spacing: 0.08em; color: var(--text-3); }
+.mem-graph-tip-body { font-size: 13px; line-height: 1.45; color: var(--text); }
+.mem-graph-hint { position: absolute; right: 30px; bottom: 22px; font: 500 9.5px/1 var(--mono, ui-monospace, monospace); letter-spacing: 0.1em; color: var(--text-3); opacity: 0.7; pointer-events: none; }

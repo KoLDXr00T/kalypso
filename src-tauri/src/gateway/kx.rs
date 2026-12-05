@@ -1333,6 +1333,7 @@ mod parity {
         ("port_forward_open", "ports on the user's machine"),
         ("port_forward_list", "ports on the user's machine"),
         ("port_forward_close", "ports on the user's machine"),
+        ("memory_graph", "a picture for the user; agents recall memories with kx memory recall"),
         ("metrics_query", "the live charts on Analytics; kalypso reads spend with kx insight spend"),
         ("cleanup_report", "tool output cleanup is set by the user on Spend"),
         ("cleanup_set", "tool output cleanup is set by the user on Spend"),
