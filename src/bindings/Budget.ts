@@ -8,4 +8,8 @@ monthly_limit: number,
 /**
  * Fraction of the monthly limit that triggers a heads-up, 0..1.
  */
-alert_at: number, };
+alert_at: number, 
+/**
+ * While a monthly limit is set, refuse models with no known price (they'd count as $0).
+ */
+block_unpriced: boolean, };

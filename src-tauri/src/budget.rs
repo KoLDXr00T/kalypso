@@ -27,6 +27,8 @@ pub struct Budget {
     pub monthly_limit: i64,
     /// Fraction of the monthly limit that triggers a heads-up, 0..1.
     pub alert_at: f64,
+    /// While a monthly limit is set, refuse models with no known price (they'd count as $0).
+    pub block_unpriced: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, TS)]
@@ -184,10 +186,13 @@ fn label(c: &Connection, ns: &str, target: &str) -> rusqlite::Result<String> {
 
 pub fn get(db: &Db, ns: &str) -> Result<Budget> {
     db.with(|c| {
-        let row =
-            c.query_row("SELECT monthly_limit, alert_at FROM budgets WHERE ns = ?1", [ns], |r| Ok((r.get(0)?, r.get(1)?))).optional()?;
-        let (monthly_limit, alert_at) = row.unwrap_or((0, 0.8));
-        Ok(Budget { ns: ns.to_string(), monthly_limit, alert_at })
+        let row = c
+            .query_row("SELECT monthly_limit, alert_at, block_unpriced FROM budgets WHERE ns = ?1", [ns], |r| {
+                Ok((r.get(0)?, r.get(1)?, r.get(2)?))
+            })
+            .optional()?;
+        let (monthly_limit, alert_at, block_unpriced) = row.unwrap_or((0, 0.8, false));
+        Ok(Budget { ns: ns.to_string(), monthly_limit, alert_at, block_unpriced })
     })
 }
 
@@ -207,6 +212,20 @@ pub fn set(db: &Db, ns: &str, monthly_limit: i64, alert_at: f64) -> Result<Budge
         Ok(())
     })?;
     db.audit(Some(ns), "user", "budget.set", &usd(monthly_limit))?;
+    get(db, ns)
+}
+
+/// Refuse (or allow) models with no known price while the namespace has a monthly limit.
+pub fn set_block_unpriced(db: &Db, ns: &str, on: bool) -> Result<Budget> {
+    db.with(|c| {
+        c.execute(
+            "INSERT INTO budgets (ns, monthly_limit, alert_at, block_unpriced) VALUES (?1, 0, 0.8, ?2)
+             ON CONFLICT (ns) DO UPDATE SET block_unpriced = excluded.block_unpriced",
+            (ns, on),
+        )?;
+        Ok(())
+    })?;
+    db.audit(Some(ns), "user", "budget.block_unpriced", if on { "on" } else { "off" })?;
     get(db, ns)
 }
 
@@ -430,6 +449,17 @@ pub fn overview(db: &Db, ns: &str) -> Result<BudgetOverview> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn refusing_unpriced_models_is_kept_per_namespace_and_survives_a_new_limit() {
+        let db = Db::open_in_memory().unwrap();
+        db.with(|c| Ok(c.execute_batch("INSERT INTO namespaces (id, name) VALUES ('work','work'), ('lab','lab');")?)).unwrap();
+        assert!(!get(&db, "work").unwrap().block_unpriced);
+        assert!(set_block_unpriced(&db, "work", true).unwrap().block_unpriced);
+        let b = set(&db, "work", 5_000_000, 0.8).unwrap();
+        assert!(b.block_unpriced && b.monthly_limit == 5_000_000, "setting a limit keeps the switch");
+        assert!(!get(&db, "lab").unwrap().block_unpriced);
+    }
 
     fn db() -> Db {
         let db = Db::open_in_memory().unwrap();

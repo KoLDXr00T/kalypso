@@ -5,6 +5,8 @@ import type { BackupInfo } from "./bindings/BackupInfo";
 import type { DataInfo } from "./bindings/DataInfo";
 import type { PruneReport } from "./bindings/PruneReport";
 import type { GhInfo } from "./bindings/GhInfo";
+import type { CoreInfo } from "./bindings/CoreInfo";
+export type { CoreInfo };
 import type { GitLabAccount } from "./bindings/GitLabAccount";
 import type { GitLabProject } from "./bindings/GitLabProject";
 import type { Account } from "./bindings/Account";
@@ -80,11 +82,6 @@ export const isLive = () => mode() !== "mock";
 /** The desktop app itself: its own window, updates and the system browser. */
 export const isDesktop = () => mode() === "desktop";
 
-export interface CoreInfo {
-  version: string;
-  runtime: string;
-  key_source: "keychain" | "file" | "memory";
-}
 
 export const api = {
   coreInfo: () => invoke<CoreInfo>("core_info"),
@@ -139,6 +136,7 @@ export const api = {
   pricingModels: () => invoke<string[]>("pricing_models"),
   budgetOverview: (ns: string) => invoke<BudgetOverview>("budget_overview", { ns }),
   budgetSet: (ns: string, monthlyLimit: number, alertAt: number) => invoke<BudgetRecord>("budget_set", { ns, monthlyLimit, alertAt }),
+  budgetBlockUnpriced: (ns: string, on: boolean) => invoke<BudgetRecord>("budget_block_unpriced", { ns, on }),
   budgetRuleCreate: (ns: string, rule: NewBudgetRule) => invoke<BudgetRuleRecord>("budget_rule_create", { ns, rule }),
   budgetRuleDelete: (ns: string, id: string) => invoke<void>("budget_rule_delete", { ns, id }),
   policyList: (ns: string) => invoke<PolicyRecord[]>("policy_list", { ns }),

@@ -258,6 +258,9 @@ pub struct UsageTotals {
     pub cache_read: i64,
     #[ts(type = "number")]
     pub cost_micros: i64,
+    /// Output tokens spent thinking (part of `output_tokens`).
+    #[ts(type = "number")]
+    pub reasoning_tokens: i64,
 }
 
 #[derive(Debug, Clone, Serialize, TS)]
@@ -292,7 +295,7 @@ pub struct UsageSummary {
 }
 
 const TOTALS: &str = "count(*), sum(status >= 400), coalesce(sum(input_tokens), 0), coalesce(sum(output_tokens), 0),
-    coalesce(sum(cache_write), 0), coalesce(sum(cache_read), 0), coalesce(sum(cost_micros), 0)";
+    coalesce(sum(cache_write), 0), coalesce(sum(cache_read), 0), coalesce(sum(cost_micros), 0), coalesce(sum(reasoning_tokens), 0)";
 
 fn totals(r: &rusqlite::Row, at: usize) -> rusqlite::Result<UsageTotals> {
     Ok(UsageTotals {
@@ -303,6 +306,7 @@ fn totals(r: &rusqlite::Row, at: usize) -> rusqlite::Result<UsageTotals> {
         cache_write: r.get(at + 4)?,
         cache_read: r.get(at + 5)?,
         cost_micros: r.get(at + 6)?,
+        reasoning_tokens: r.get(at + 7)?,
     })
 }
 
@@ -1133,6 +1137,17 @@ async fn proxy(State(gw): State<Arc<Gateway>>, req: Request) -> Response {
         });
         call.finish(402, None, None);
         return fail(format, StatusCode::PAYMENT_REQUIRED, &msg);
+    }
+    // A model with no price counts as $0, so with a limit set it could spend past it unseen.
+    if let Ok(b) = crate::budget::get(&gw.db, &call.ns) {
+        if b.block_unpriced && b.monthly_limit > 0 && gw.pricing.table().find(&call.model).is_none() {
+            let msg = format!(
+                "{} has no known price, and this namespace refuses unpriced models while a budget is set. Add its price to pricing.toml, or allow unpriced models on the Spend page.",
+                call.model
+            );
+            call.finish(402, None, None);
+            return fail(format, StatusCode::PAYMENT_REQUIRED, &msg);
+        }
     }
     let upstream = match gw.http.request(parts.method.clone(), &url).headers(headers).body(bytes).send().await {
         Ok(r) => r,

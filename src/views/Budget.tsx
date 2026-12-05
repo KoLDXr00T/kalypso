@@ -54,7 +54,15 @@ function useLiveSpend(ns: string) {
           const d = usage.find((u) => u.date === c.day);
           if (d) d.byAgent[c.source] = (d.byAgent[c.source] ?? 0) + c.cost_micros / 1e6;
         }
-        const spenders = s.by_source.map((g) => ({ id: g.name, name: g.name, model: `${g.totals.requests} requests` }));
+        // Per agent: how much of its input came from cache, and how much of its output was thinking (#131).
+        const pct = (n: number, d: number) => (d > 0 ? Math.round((n / d) * 100) : null);
+        const spenders = s.by_source.map((g) => {
+          const t = g.totals;
+          const cached = pct(t.cache_read, t.cache_read + t.cache_write + t.input_tokens);
+          const thinking = pct(t.reasoning_tokens, t.output_tokens);
+          const parts = [`${t.requests} requests`, cached !== null && `${cached}% from cache`, thinking ? `${thinking}% thinking` : null].filter(Boolean);
+          return { id: g.name, name: g.name, model: parts.join(" · ") };
+        });
         setLive({ usage, spenders, unpriced: s.unpriced });
       }).catch((e) => toast(errorMessage(e), "err"));
     };
@@ -183,6 +191,19 @@ export function Budget() {
       {live && live.unpriced.length > 0 && (
         <div className="empty" style={{ marginBottom: 16, textAlign: "left" }}>
           No price for {live.unpriced.join(", ")}, so those requests count as $0. Add them to pricing.toml.
+        </div>
+      )}
+      {overview && (
+        <div className="row" style={{ gap: 10, marginBottom: 16 }}>
+          <Toggle
+            on={overview.budget.block_unpriced}
+            onChange={(on) => api.budgetBlockUnpriced(state.ns, on).then(reload).catch((e) => toast(errorMessage(e), "err"))}
+            label="Refuse models with no known price"
+          />
+          <span className="small">
+            Refuse models with no known price while a monthly limit is set
+            <span className="faint">, so nothing can spend past the limit uncounted.</span>
+          </span>
         </div>
       )}
 
