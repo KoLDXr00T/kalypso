@@ -1134,6 +1134,17 @@ async fn proxy(State(gw): State<Arc<Gateway>>, req: Request) -> Response {
         call.finish(402, None, None);
         return fail(format, StatusCode::PAYMENT_REQUIRED, &msg);
     }
+    // A model with no price counts as $0, so with a limit set it could spend past it unseen.
+    if let Ok(b) = crate::budget::get(&gw.db, &call.ns) {
+        if b.block_unpriced && b.monthly_limit > 0 && gw.pricing.table().find(&call.model).is_none() {
+            let msg = format!(
+                "{} has no known price, and this namespace refuses unpriced models while a budget is set. Add its price to pricing.toml, or allow unpriced models on the Spend page.",
+                call.model
+            );
+            call.finish(402, None, None);
+            return fail(format, StatusCode::PAYMENT_REQUIRED, &msg);
+        }
+    }
     let upstream = match gw.http.request(parts.method.clone(), &url).headers(headers).body(bytes).send().await {
         Ok(r) => r,
         Err(e) => {

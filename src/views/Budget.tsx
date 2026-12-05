@@ -185,6 +185,19 @@ export function Budget() {
           No price for {live.unpriced.join(", ")}, so those requests count as $0. Add them to pricing.toml.
         </div>
       )}
+      {overview && (
+        <div className="row" style={{ gap: 10, marginBottom: 16 }}>
+          <Toggle
+            on={overview.budget.block_unpriced}
+            onChange={(on) => api.budgetBlockUnpriced(state.ns, on).then(reload).catch((e) => toast(errorMessage(e), "err"))}
+            label="Refuse models with no known price"
+          />
+          <span className="small">
+            Refuse models with no known price while a monthly limit is set
+            <span className="faint">, so nothing can spend past the limit uncounted.</span>
+          </span>
+        </div>
+      )}
 
       <div className="card">
         <div className="card-head">

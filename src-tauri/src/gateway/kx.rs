@@ -1275,6 +1275,7 @@ mod parity {
         ("gh_account_remove", "the user's GitHub accounts"),
         ("gh_account_check", "the user's GitHub accounts"),
         ("gh_repos", "the user's GitHub accounts; agents use gh-api in their own repository"),
+        ("budget_block_unpriced", "the user's spending rules"),
         ("gl_accounts", "the user's GitLab accounts"),
         ("gl_connect", "the user's GitLab credentials"),
         ("gl_account_rename", "the user's GitLab accounts"),

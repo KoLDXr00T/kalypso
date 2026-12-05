@@ -134,6 +134,7 @@ export const api = {
   pricingModels: () => invoke<string[]>("pricing_models"),
   budgetOverview: (ns: string) => invoke<BudgetOverview>("budget_overview", { ns }),
   budgetSet: (ns: string, monthlyLimit: number, alertAt: number) => invoke<BudgetRecord>("budget_set", { ns, monthlyLimit, alertAt }),
+  budgetBlockUnpriced: (ns: string, on: boolean) => invoke<BudgetRecord>("budget_block_unpriced", { ns, on }),
   budgetRuleCreate: (ns: string, rule: NewBudgetRule) => invoke<BudgetRuleRecord>("budget_rule_create", { ns, rule }),
   budgetRuleDelete: (ns: string, id: string) => invoke<void>("budget_rule_delete", { ns, id }),
   policyList: (ns: string) => invoke<PolicyRecord[]>("policy_list", { ns }),

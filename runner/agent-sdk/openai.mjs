@@ -63,16 +63,38 @@ const fail = (text, code = 2) => {
   process.exit(code);
 };
 
-// Reasoning effort from the agent's settings, in the provider's own parameter. Providers whose
-// parameter isn't known here get nothing, so the model runs at its default (#138 adds profiles).
+// Reasoning effort from the agent's settings, in each provider's own parameter (#138). Models
+// with no such control get nothing and run at their default.
 const EFFORT = process.env.KALYPSO_EFFORT || "";
 function effortParams() {
   if (!EFFORT) return {};
   // These APIs top out at "high".
   const level = ["xhigh", "max"].includes(EFFORT) ? "high" : EFFORT;
-  if (PROVIDER === "openai") return { reasoning_effort: level };
+  if (PROVIDER === "openai" || PROVIDER === "google") return { reasoning_effort: level };
   if (PROVIDER === "openrouter") return { reasoning: { effort: level } };
+  // Groq: only its gpt-oss models take an effort; xAI: grok-3-mini, with low or high only.
+  if (PROVIDER === "groq" && /gpt-oss/.test(MODEL)) return { reasoning_effort: level };
+  if (PROVIDER === "xai" && /grok-3-mini/.test(MODEL)) return { reasoning_effort: level === "low" ? "low" : "high" };
   return {};
+}
+
+// Cache help (#138). OpenAI caches long prompts on its own but routes by `prompt_cache_key` to
+// hit reliably; OpenRouter keeps a session on one provider with `session_id`; and Claude and
+// Gemini behind OpenRouter only cache what's marked, so the system prompt (sent every turn)
+// carries a cache marker. Other providers cache automatically or not at all.
+function cacheParams() {
+  if (PROVIDER === "openai") return { prompt_cache_key: `kalypso-${AGENT_ID}` };
+  if (PROVIDER === "openrouter") return { session_id: `kalypso-${AGENT_ID}` };
+  return {};
+}
+const marks = PROVIDER === "openrouter" && /^(anthropic|google)\//.test(MODEL);
+function withCacheMarks(messages) {
+  if (!marks) return messages;
+  return messages.map((m, i) =>
+    i === 0 && m.role === "system" && typeof m.content === "string"
+      ? { ...m, content: [{ type: "text", text: m.content, cache_control: { type: "ephemeral" } }] }
+      : m,
+  );
 }
 
 if (!PROVIDER || !MODEL) fail("This agent has no model. Set it as provider/model, for example ollama/llama3.1.");
@@ -358,7 +380,7 @@ async function manageContext() {
   emit({ t: "status", text: `Summarizing the conversation to carry on (about ${kTokens(used)} tokens of ${kTokens(WINDOW)})` });
   let res;
   try {
-    res = await complete({ model: MODEL, messages: [...messages.slice(0, start), { role: "user", content: SUMMARY_PROMPT }], ...effortParams() });
+    res = await complete({ model: MODEL, messages: withCacheMarks([...messages.slice(0, start), { role: "user", content: SUMMARY_PROMPT }]), ...effortParams(), ...cacheParams() });
   } catch (e) {
     return emit({ t: "status", text: `Couldn't summarize (${e.message}); carrying on as it is` });
   }
@@ -455,7 +477,7 @@ async function work(task) {
     await manageContext();
     let res;
     try {
-      res = await complete({ model: MODEL, messages, tools: toolSpecs, tool_choice: "auto", ...effortParams() });
+      res = await complete({ model: MODEL, messages: withCacheMarks(messages), tools: toolSpecs, tool_choice: "auto", ...effortParams(), ...cacheParams() });
     } catch (e) {
       emit({ t: "error", text: `Couldn't reach the model through KALYPSO: ${e.message}` });
       return;

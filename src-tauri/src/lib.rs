@@ -114,6 +114,7 @@ pub fn register<R: tauri::Runtime>(builder: tauri::Builder<R>) -> tauri::Builder
         ipc::pricing_models,
         ipc::budget_overview,
         ipc::budget_set,
+        ipc::budget_block_unpriced,
         ipc::budget_rule_create,
         ipc::budget_rule_delete,
         ipc::policy_list,
