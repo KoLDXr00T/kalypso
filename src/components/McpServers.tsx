@@ -74,12 +74,26 @@ export function McpServers() {
   );
 }
 
-/** Common servers, filled in for you. Commands run inside the agent's sandbox, so `npx` needs internet access there. */
-const PRESETS: { id: string; label: string; name: string; command: string; args: string[]; env: Record<string, McpValue> }[] = [
-  { id: "github", label: "GitHub", name: "github", command: "npx", args: ["-y", "@modelcontextprotocol/server-github"], env: { GITHUB_PERSONAL_ACCESS_TOKEN: { secret: "GITHUB_TOKEN" } } },
-  { id: "filesystem", label: "Files in /work", name: "files", command: "npx", args: ["-y", "@modelcontextprotocol/server-filesystem", "/work"], env: {} },
-  { id: "memory", label: "Knowledge graph memory", name: "memory", command: "npx", args: ["-y", "@modelcontextprotocol/server-memory"], env: {} },
+/** Widely used servers, filled in for you. Commands run inside the agent's sandbox (Node, no
+ *  browser), so `npx` needs internet access there. Keys come from the namespace's secrets. */
+type Preset = { id: string; group: string; label: string; name: string; command: string; args: string[]; env: Record<string, McpValue> };
+const npx = (id: string, group: string, label: string, name: string, pkg: string[], env: Record<string, McpValue> = {}): Preset => ({ id, group, label, name, command: "npx", args: ["-y", ...pkg], env });
+const PRESETS: Preset[] = [
+  npx("github", "Code", "GitHub", "github", ["@modelcontextprotocol/server-github"], { GITHUB_PERSONAL_ACCESS_TOKEN: { secret: "GITHUB_TOKEN" } }),
+  npx("filesystem", "Code", "Files in /work", "files", ["@modelcontextprotocol/server-filesystem", "/work"]),
+  npx("sentry", "Code", "Sentry", "sentry", ["@sentry/mcp-server"], { SENTRY_ACCESS_TOKEN: { secret: "SENTRY_ACCESS_TOKEN" } }),
+  npx("supabase", "Code", "Supabase (read-only)", "supabase", ["@supabase/mcp-server-supabase@latest", "--read-only"], { SUPABASE_ACCESS_TOKEN: { secret: "SUPABASE_ACCESS_TOKEN" } }),
+  npx("context7", "Docs and thinking", "Context7 library docs", "context7", ["@upstash/context7-mcp"]),
+  npx("thinking", "Docs and thinking", "Sequential thinking", "thinking", ["@modelcontextprotocol/server-sequential-thinking"]),
+  npx("memory", "Docs and thinking", "Knowledge graph memory", "memory", ["@modelcontextprotocol/server-memory"]),
+  npx("brave", "Search and web", "Brave Search", "brave", ["@brave/brave-search-mcp-server"], { BRAVE_API_KEY: { secret: "BRAVE_API_KEY" } }),
+  npx("tavily", "Search and web", "Tavily", "tavily", ["tavily-mcp"], { TAVILY_API_KEY: { secret: "TAVILY_API_KEY" } }),
+  npx("exa", "Search and web", "Exa", "exa", ["exa-mcp-server"], { EXA_API_KEY: { secret: "EXA_API_KEY" } }),
+  npx("firecrawl", "Search and web", "Firecrawl", "firecrawl", ["firecrawl-mcp"], { FIRECRAWL_API_KEY: { secret: "FIRECRAWL_API_KEY" } }),
+  npx("notion", "Work apps", "Notion", "notion", ["@notionhq/notion-mcp-server"], { NOTION_TOKEN: { secret: "NOTION_TOKEN" } }),
+  npx("figma", "Work apps", "Figma", "figma", ["figma-developer-mcp", "--stdio"], { FIGMA_API_KEY: { secret: "FIGMA_API_KEY" } }),
 ];
+const PRESET_GROUPS = [...new Set(PRESETS.map((p) => p.group))];
 
 interface Row { key: string; kind: "text" | "secret"; value: string }
 
@@ -139,9 +153,17 @@ function McpForm({ server, onClose, onSaved }: { server: McpServer | null; onClo
   return (
     <Modal title={server ? `Edit ${server.name}` : "Add MCP server"} subtitle="Tools for your agents. Every call goes through your Rules." onClose={onClose} wide>
       {!server && (
-        <div className="row" style={{ gap: 6, flexWrap: "wrap", marginBottom: 4 }}>
-          <span className="faint small">Start from:</span>
-          {PRESETS.map((p) => <button key={p.id} className="btn sm" onClick={() => usePreset(p.id)}>{p.label}</button>)}
+        <div className="mcp-presets" aria-label="Start from a common server">
+          {PRESET_GROUPS.map((g) => (
+            <div key={g} className="mcp-preset-group">
+              <span className="faint small">{g}</span>
+              <div className="row" style={{ gap: 6, flexWrap: "wrap" }}>
+                {PRESETS.filter((p) => p.group === g).map((p) => (
+                  <button key={p.id} className="btn sm" title={Object.keys(p.env).length ? `Needs the secret ${Object.values(p.env).map((v) => (typeof v === "string" ? v : v.secret)).join(", ")}` : "No key needed"} onClick={() => usePreset(p.id)}>{p.label}</button>
+                ))}
+              </div>
+            </div>
+          ))}
         </div>
       )}
       <div className="field-row">

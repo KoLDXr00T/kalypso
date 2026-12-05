@@ -50,3 +50,8 @@
 
 /* An MCP server's variables or headers: name, where the value comes from, the value. */
 .mcp-row { display: grid; grid-template-columns: minmax(0, 1fr) 96px minmax(0, 1.4fr) auto; gap: 6px; align-items: center; }
+
+/* Common MCP servers to start from, grouped, at the top of the add form. */
+.mcp-presets { display: grid; gap: 10px; margin-bottom: 6px; padding-bottom: 14px; border-bottom: 1px solid var(--border); }
+.mcp-preset-group { display: grid; grid-template-columns: 130px minmax(0, 1fr); gap: 8px; align-items: baseline; }
+@media (max-width: 640px) { .mcp-preset-group { grid-template-columns: 1fr; gap: 4px; } }
