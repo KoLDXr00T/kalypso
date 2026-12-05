@@ -35,6 +35,10 @@ fn server_dispatch() {
                 call.push("Core(state)".to_string());
                 continue;
             }
+            assert!(
+                !type_mentions(&t.ty, "State"),
+                "src/ipc.rs: {name} takes `State<'_, AppState>`; take `s: Core<'_>` instead, so kalypso-server can serve it too"
+            );
             let syn::Pat::Ident(p) = &*t.pat else { panic!("{name}: argument {i} needs a plain name") };
             let ident = p.ident.to_string();
             let key = if snake { ident.clone() } else { camel(&ident) };

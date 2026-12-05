@@ -402,7 +402,7 @@ pub fn budget_overview(s: Core<'_>, ns: String) -> Result<BudgetOverview> {
 /// `monthly_limit` in millionths of a dollar (0 for none); `alert_at` as a fraction.
 /// Refuse models with no known price while a monthly limit is set (#138).
 #[tauri::command]
-pub fn budget_block_unpriced(s: State<'_, AppState>, ns: String, on: bool) -> Result<Budget> {
+pub fn budget_block_unpriced(s: Core<'_>, ns: String, on: bool) -> Result<Budget> {
     ensure_ns(&s, &ns)?;
     budget::set_block_unpriced(&s.db, &ns, on)
 }
