@@ -11,6 +11,8 @@ pub struct Usage {
     pub cache_write_5m: u64,
     pub cache_write_1h: u64,
     pub cache_read: u64,
+    /// Output tokens spent thinking, already counted in `output` (billed as output).
+    pub reasoning: u64,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -152,18 +154,48 @@ fn anthropic(u: &Value, prev: Usage) -> Usage {
 }
 
 fn openai(u: &Value) -> Usage {
-    // Chat Completions: prompt/completion; Responses: input/output. Both count cached
-    // tokens inside the prompt total.
+    // Chat Completions: prompt/completion; Responses: input/output. Both count cached and
+    // cache-written tokens inside the prompt total.
     let prompt = n(u, "prompt_tokens").or_else(|| n(u, "input_tokens")).unwrap_or(0);
     let output = n(u, "completion_tokens").or_else(|| n(u, "output_tokens")).unwrap_or(0);
-    let cached =
-        ["prompt_tokens_details", "input_tokens_details"].iter().find_map(|k| u.get(*k).and_then(|d| n(d, "cached_tokens"))).unwrap_or(0);
-    Usage { input: prompt.saturating_sub(cached), output, cache_read: cached.min(prompt), ..Default::default() }
+    let detail = |keys: &[&str]| {
+        ["prompt_tokens_details", "input_tokens_details"].iter().filter_map(|d| u.get(*d)).find_map(|d| keys.iter().find_map(|k| n(d, k)))
+    };
+    // DeepSeek reports hits at the top level.
+    let cached = detail(&["cached_tokens"]).or_else(|| n(u, "prompt_cache_hit_tokens")).unwrap_or(0).min(prompt);
+    // OpenAI GPT-5.6+ and OpenRouter (for Claude and Gemini routes) charge for writes.
+    let written = detail(&["cache_write_tokens", "cache_creation_tokens"]).unwrap_or(0).min(prompt - cached);
+    let reasoning = ["completion_tokens_details", "output_tokens_details"]
+        .iter()
+        .find_map(|d| u.get(*d).and_then(|d| n(d, "reasoning_tokens")))
+        .or_else(|| n(u, "reasoning_tokens"))
+        .unwrap_or(0)
+        .min(output);
+    Usage { input: prompt - cached - written, output, cache_read: cached, cache_write_5m: written, reasoning, ..Default::default() }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn every_provider_reports_reads_writes_and_reasoning_the_same_way() {
+        let get = |body: &str| run(Format::OpenAi, false, body, 64).0.unwrap();
+        // OpenAI: cached and written tokens inside prompt_tokens, reasoning inside completion.
+        let u = get(
+            r#"{"usage":{"prompt_tokens":1000,"completion_tokens":300,"prompt_tokens_details":{"cached_tokens":600,"cache_write_tokens":100},"completion_tokens_details":{"reasoning_tokens":200}}}"#,
+        );
+        assert_eq!((u.input, u.cache_read, u.cache_write_5m, u.output, u.reasoning), (300, 600, 100, 300, 200));
+        // DeepSeek: hits at the top level.
+        let u =
+            get(r#"{"usage":{"prompt_tokens":500,"completion_tokens":10,"prompt_cache_hit_tokens":400,"prompt_cache_miss_tokens":100}}"#);
+        assert_eq!((u.input, u.cache_read), (100, 400));
+        // Responses API.
+        let u = get(
+            r#"{"response":{"usage":{"input_tokens":50,"output_tokens":40,"input_tokens_details":{"cached_tokens":20},"output_tokens_details":{"reasoning_tokens":30}}}}"#,
+        );
+        assert_eq!((u.input, u.cache_read, u.reasoning), (30, 20, 30));
+    }
 
     fn run(format: Format, sse: bool, body: &str, chunk: usize) -> (Option<Usage>, Option<String>) {
         let mut m = Meter::new(format, sse);
@@ -180,7 +212,7 @@ mod tests {
             "cache_creation":{"ephemeral_5m_input_tokens":60,"ephemeral_1h_input_tokens":40}}}"#;
         let (u, m) = run(Format::Anthropic, false, body, 7);
         assert_eq!(m.as_deref(), Some("claude-opus-5-5"));
-        assert_eq!(u, Some(Usage { input: 12, output: 34, cache_write_5m: 60, cache_write_1h: 40, cache_read: 200 }));
+        assert_eq!(u, Some(Usage { input: 12, output: 34, cache_write_5m: 60, cache_write_1h: 40, cache_read: 200, reasoning: 0 }));
     }
 
     #[test]

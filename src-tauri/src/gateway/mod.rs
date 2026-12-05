@@ -203,6 +203,9 @@ pub struct UsageEvent {
     pub cache_write: u64,
     #[ts(type = "number")]
     pub cache_read: u64,
+    /// Output tokens spent thinking (part of `output_tokens`).
+    #[ts(type = "number")]
+    pub reasoning_tokens: u64,
     /// Millionths of a US dollar; `null` when the model has no price.
     #[ts(type = "number | null")]
     pub cost_micros: Option<i64>,
@@ -214,8 +217,8 @@ fn record(db: &Db, key_id: &str, stream: bool, ev: &UsageEvent) -> Result<()> {
     db.with(|c| {
         c.execute(
             "INSERT INTO usage_events (ns, key_id, source, provider, model, status, stream, input_tokens, output_tokens,
-               cache_write, cache_read, cost_micros, priced, latency_ms)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14)",
+               cache_write, cache_read, cost_micros, priced, latency_ms, reasoning_tokens)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15)",
             rusqlite::params![
                 ev.ns,
                 key_id,
@@ -231,6 +234,7 @@ fn record(db: &Db, key_id: &str, stream: bool, ev: &UsageEvent) -> Result<()> {
                 ev.cost_micros.unwrap_or(0),
                 ev.cost_micros.is_some(),
                 ev.latency_ms as i64,
+                ev.reasoning_tokens as i64,
             ],
         )?;
         Ok(())
@@ -737,6 +741,7 @@ impl Call {
             output_tokens: u.output,
             cache_write: u.cache_write_5m + u.cache_write_1h,
             cache_read: u.cache_read,
+            reasoning_tokens: u.reasoning,
             cost_micros: cost,
             latency_ms: self.started.elapsed().as_millis() as u64,
         };

@@ -5,6 +5,10 @@
  */
 export type UsageEvent = { ns: string, source: string, provider: string, model: string, status: number, input_tokens: number, output_tokens: number, cache_write: number, cache_read: number, 
 /**
+ * Output tokens spent thinking (part of `output_tokens`).
+ */
+reasoning_tokens: number, 
+/**
  * Millionths of a US dollar; `null` when the model has no price.
  */
 cost_micros: number | null, latency_ms: number, };

@@ -1,6 +1,9 @@
-//! Model prices, read from `pricing.toml` in the app data folder. The file is
-//! created from the defaults below on first run and re-read when it changes, so
-//! users can correct a price or add a model without restarting.
+//! Model prices in three layers: hand-checked Claude prices (`pricing.default.toml`), every
+//! other provider's chat models generated from LiteLLM's public price list
+//! (`pricing.providers.toml`, see `tools/gen-prices.py`), and the user's `pricing.toml` in the
+//! app data folder on top. The user's file is created from the Claude defaults on first run and
+//! re-read when it changes; a model it names replaces the built-in entry, so an install keeps
+//! getting new built-in prices with each release.
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
@@ -12,6 +15,7 @@ use serde::Deserialize;
 use super::usage::Usage;
 
 pub const DEFAULT_TOML: &str = include_str!("pricing.default.toml");
+pub const PROVIDERS_TOML: &str = include_str!("pricing.providers.toml");
 
 /// US dollars per million tokens.
 #[derive(Debug, Clone, PartialEq, Deserialize)]
@@ -52,6 +56,19 @@ impl Table {
     pub fn parse(text: &str) -> Result<Self, String> {
         let f: File = toml::from_str(text).map_err(|e| e.to_string())?;
         Ok(Self { models: f.models })
+    }
+
+    /// The built-in layers: provider prices, then hand-checked Claude prices.
+    pub fn builtin() -> Self {
+        let mut t = Self::parse(PROVIDERS_TOML).expect("provider pricing parses");
+        t.models.extend(Self::parse(DEFAULT_TOML).expect("default pricing parses").models);
+        t
+    }
+
+    /// This table with `over`'s models replacing or adding to its own.
+    fn with(mut self, over: Table) -> Self {
+        self.models.extend(over.models);
+        self
     }
 
     /// Names as written in the file, including `prefix*` entries.
@@ -105,15 +122,14 @@ impl Pricing {
         if !path.exists() {
             std::fs::write(&path, DEFAULT_TOML)?;
         }
-        let p = Self { path: Some(path), state: Mutex::new((None, Default::default())) };
+        let p = Self { path: Some(path), state: Mutex::new((None, std::sync::Arc::new(Table::builtin()))) };
         p.table();
         Ok(p)
     }
 
     /// Built-in defaults only (tests).
     pub fn builtin() -> Self {
-        let t = Table::parse(DEFAULT_TOML).expect("default pricing parses");
-        Self { path: None, state: Mutex::new((None, std::sync::Arc::new(t))) }
+        Self { path: None, state: Mutex::new((None, std::sync::Arc::new(Table::builtin()))) }
     }
 
     pub fn path(&self) -> Option<&Path> {
@@ -125,7 +141,8 @@ impl Pricing {
         let Some(path) = &self.path else { return st.1.clone() };
         let mtime = std::fs::metadata(path).and_then(|m| m.modified()).ok();
         if mtime.is_some() && mtime != st.0 {
-            match std::fs::read_to_string(path).map_err(|e| e.to_string()).and_then(|t| Table::parse(&t)) {
+            match std::fs::read_to_string(path).map_err(|e| e.to_string()).and_then(|t| Table::parse(&t)).map(|t| Table::builtin().with(t))
+            {
                 Ok(t) => {
                     tracing::info!(path = %path.display(), models = t.models.len(), "loaded pricing");
                     st.1 = std::sync::Arc::new(t);
@@ -142,6 +159,21 @@ impl Pricing {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn other_providers_are_priced_and_the_users_file_wins() {
+        let t = Table::builtin();
+        for m in ["gpt-5", "deepseek-chat", "gemini-2.5-pro", "grok-4.20"] {
+            assert!(t.find(m).is_some(), "{m} has a built-in price");
+        }
+        // Cache reads come from the data, not the old 0.1 x input guess.
+        for m in ["gpt-5", "deepseek-chat", "gemini-2.5-pro"] {
+            assert!(t.find(m).unwrap().cache_read.is_some(), "{m} has its own cache-read price");
+        }
+        let over = Table::builtin().with(Table::parse("[models.\"gpt-5\"]\ninput = 9.0\noutput = 9.0\n").unwrap());
+        assert_eq!(over.find("gpt-5").unwrap().input, 9.0);
+        assert!(over.find("claude-fable-5").is_some(), "built-ins stay under the user's file");
+    }
 
     fn usage(input: u64, output: u64) -> Usage {
         Usage { input, output, ..Default::default() }
