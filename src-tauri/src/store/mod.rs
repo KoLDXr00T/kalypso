@@ -50,6 +50,7 @@ const MIGRATIONS: &[&str] = &[
     include_str!("migrations/0028_cleanup_savings.sql"),
     include_str!("migrations/0029_memory_index.sql"),
     include_str!("migrations/0030_links.sql"),
+    include_str!("migrations/0031_changes.sql"),
 ];
 
 #[derive(Debug, Clone, Serialize, TS)]

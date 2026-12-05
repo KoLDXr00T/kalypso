@@ -1094,3 +1094,47 @@ pub fn connection_delete(s: State<'_, AppState>, ns: String, id: String) -> Resu
     ensure_ns(&s, &ns)?;
     crate::links::delete(&s.db, &ns, &id)
 }
+
+// ---------- Changes (#29) ----------
+
+/// Followed repositories, the last `days` days of commits, pull requests and a year of contributions.
+#[tauri::command]
+pub fn changes_overview(s: State<'_, AppState>, ns: String, days: u32) -> Result<crate::changes::Changes> {
+    ensure_ns(&s, &ns)?;
+    crate::changes::overview(&s.db, &ns, days.clamp(1, 365))
+}
+
+/// Follow a repository with one of the namespace's GitHub accounts, and read it now.
+#[tauri::command]
+pub async fn changes_follow(s: State<'_, AppState>, ns: String, repo: String, account_id: String) -> Result<crate::changes::Changes> {
+    ensure_ns(&s, &ns)?;
+    crate::changes::follow(&s.db, &ns, &repo, &account_id)?;
+    crate::changes::sync_ns(&s.db, &s.vault, &s.github, &ns).await;
+    crate::changes::overview(&s.db, &ns, 14)
+}
+
+#[tauri::command]
+pub fn changes_unfollow(s: State<'_, AppState>, ns: String, repo: String) -> Result<()> {
+    ensure_ns(&s, &ns)?;
+    crate::changes::unfollow(&s.db, &ns, &repo)
+}
+
+/// Read every followed repository from GitHub now.
+#[tauri::command]
+pub async fn changes_sync(s: State<'_, AppState>, ns: String) -> Result<crate::changes::Changes> {
+    ensure_ns(&s, &ns)?;
+    crate::changes::sync_ns(&s.db, &s.vault, &s.github, &ns).await;
+    crate::changes::overview(&s.db, &ns, 14)
+}
+
+/// A commit's files and diffs, fetched when it is opened.
+#[tauri::command]
+pub async fn changes_commit_files(
+    s: State<'_, AppState>,
+    ns: String,
+    repo: String,
+    sha: String,
+) -> Result<Vec<crate::changes::ChangedFile>> {
+    ensure_ns(&s, &ns)?;
+    crate::changes::commit_files(&s.db, &s.vault, &s.github, &ns, &repo, &sha).await
+}

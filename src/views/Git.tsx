@@ -1,7 +1,10 @@
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { siGithub, siGitlab } from "simple-icons";
-import { CheckCircle2, CircleDashed, GitBranch, GitPullRequest, MessageSquareWarning, XCircle } from "lucide-react";
-import { useNamespaced, useStore } from "../store";
+import { CheckCircle2, CircleDashed, GitBranch, GitPullRequest, MessageSquareWarning, RefreshCw, XCircle } from "lucide-react";
+import { useNamespaced, useStore, useToast } from "../store";
+import { api, errorMessage, isLive } from "../backend";
+import { useChanges } from "../changesData";
+import type { Account } from "../bindings/Account";
 import { CodeReveal, EmptyState, initials, PageHead } from "../components/ui";
 import { BrandIcon } from "./Auth";
 import type { Commit, PullRequest } from "../types";
@@ -18,16 +21,29 @@ const dayTitle = (d: number) => {
 
 export function Git() {
   const { state } = useStore();
-  const { repos } = useNamespaced();
+  const toast = useToast();
+  const live = isLive();
+  const sample = useNamespaced();
+  // The desktop app reads GitHub through the core (#29); the browser preview uses sample data.
+  const changes = useChanges(state.ns);
+  const view = changes.view;
+  const repos = live ? view?.repos ?? [] : sample.repos;
+  const allCommits = live ? view?.commits ?? [] : state.commits;
+  const allPrs = live ? view?.pullRequests ?? [] : state.pullRequests;
+  const [syncing, setSyncing] = useState(false);
+  const syncNow = () => {
+    setSyncing(true);
+    api.changesSync(state.ns).then(changes.setData).catch((e) => toast(errorMessage(e), "err")).finally(() => setSyncing(false));
+  };
   const [repo, setRepo] = useState("all");
   const [who, setWho] = useState<"all" | "agents" | "people">("all");
   const [hover, setHover] = useState<number | null>(null);
   const [open, setOpen] = useState<string | null>(null);
 
   const repoIds = new Set(repos.filter((r) => repo === "all" || r.id === repo).map((r) => r.id));
-  const commits = state.commits.filter((c) => repoIds.has(c.repoId) && (who === "all" || (who === "agents") === c.isAgent));
-  const prs = state.pullRequests.filter((p) => repoIds.has(p.repoId));
-  const repoName = (id: string) => state.repos.find((r) => r.id === id)?.name ?? id;
+  const commits = allCommits.filter((c) => repoIds.has(c.repoId) && (who === "all" || (who === "agents") === c.isAgent));
+  const prs = allPrs.filter((p) => repoIds.has(p.repoId));
+  const repoName = (id: string) => repos.find((r) => r.id === id)?.name ?? id;
   const author = (c: { author: string; isAgent: boolean }) => (c.isAgent ? state.agents.find((a) => a.id === c.author)?.name ?? c.author : c.author);
 
   const perDay = Array.from({ length: DAYS }, (_, i) => {
@@ -49,14 +65,17 @@ export function Git() {
   const maxChurn = Math.max(1, ...shown.map((c) => c.additions + c.deletions));
 
   const subtitle = "Commits, merge and pull requests, and CI across the GitHub and GitLab repositories this namespace works on.";
+  if (live && !view) {
+    return <><PageHead title="Changes" subtitle={subtitle} /><p className="faint">Loading…</p></>;
+  }
   if (repos.length === 0) {
     return (
       <>
         <PageHead title="Changes" subtitle={subtitle} />
         <EmptyState icon={GitBranch} title="No repositories yet">
-          Commits, pull requests and CI from the repositories your agents work on show here once the tracker syncs with GitHub, coming in{" "}
-          <a href="https://github.com/kalyppso/kalypso/issues/29" target="_blank" rel="noreferrer">#29</a>. Until then, each agent's pull requests are on its page.
+          Repositories you link to an agent show here on their own. You can follow others too.
         </EmptyState>
+        {live && <FollowRepo ns={state.ns} onDone={changes.setData} />}
       </>
     );
   }
@@ -64,6 +83,7 @@ export function Git() {
   return (
     <>
       <PageHead title="Changes" subtitle={subtitle}>
+        {live && <button className="btn" disabled={syncing} onClick={syncNow} title="Read every repository from GitHub now; it also happens every minute"><RefreshCw size={13} className={syncing ? "git-spin" : ""} /> Sync now</button>}
         <select className="select" value={repo} onChange={(e) => setRepo(e.target.value)}>
           <option value="all">All repositories</option>
           {repos.map((r) => <option key={r.id} value={r.id}>{r.name}</option>)}
@@ -74,6 +94,12 @@ export function Git() {
           ))}
         </div>
       </PageHead>
+
+      {live && view && changes.data!.repos.filter((r) => r.error).map((r) => (
+        <div key={r.repo} className="card" role="status" style={{ marginBottom: 12, boxShadow: "inset 0 0 0 1px var(--warn, #c78a00)" }}>
+          <b>{r.repo}</b> <span className="dim">couldn't be read from GitHub: {r.error}</span>
+        </div>
+      ))}
 
       <div className="stats">
         <div className="stat"><div className="stat-label">Commits, last 14 days</div><div className="stat-value">{commits.length}</div><div className="stat-sub">{commits.reduce((s, c) => s + c.additions, 0).toLocaleString()} lines added</div></div>
@@ -124,7 +150,8 @@ export function Git() {
                     key={c.sha}
                     c={c}
                     author={author(c)}
-                    repo={state.repos.find((r) => r.id === c.repoId)!}
+                    repo={repos.find((r) => r.id === c.repoId)!}
+                    ns={state.ns}
                     churnMax={maxChurn}
                     open={open === c.sha}
                     onToggle={() => setOpen(open === c.sha ? null : c.sha)}
@@ -143,11 +170,59 @@ export function Git() {
           </div>
         </section>
       </div>
+      {live && <FollowRepo ns={state.ns} onDone={changes.setData} compact />}
     </>
   );
 }
 
-function CommitItem({ c, author, repo, churnMax, open, onToggle }: { c: Commit; author: string; repo: { name: string; host: string }; churnMax: number; open: boolean; onToggle: () => void }) {
+/** Follow another repository with one of this namespace's GitHub accounts (#29). */
+function FollowRepo({ ns, onDone, compact }: { ns: string; onDone: (c: Awaited<ReturnType<typeof api.changesSync>>) => void; compact?: boolean }) {
+  const toast = useToast();
+  const [accounts, setAccounts] = useState<Account[]>([]);
+  const [account, setAccount] = useState("");
+  const [repo, setRepo] = useState("");
+  const [busy, setBusy] = useState(false);
+  useEffect(() => {
+    api.ghAccounts().then((all) => {
+      const here = all.filter((a) => a.namespaces.length === 0 || a.namespaces.includes(ns));
+      setAccounts(here);
+      setAccount(here[0]?.id ?? "");
+    }).catch(() => {});
+  }, [ns]);
+  const follow = () => {
+    setBusy(true);
+    api.changesFollow(ns, repo.trim(), account).then((c) => { onDone(c); setRepo(""); toast(`Following ${repo.trim()}`); }).catch((e) => toast(errorMessage(e), "err")).finally(() => setBusy(false));
+  };
+  if (accounts.length === 0) {
+    return compact ? null : <p className="faint small">Connect a GitHub account in Settings to follow repositories.</p>;
+  }
+  return (
+    <div className="row" style={{ gap: 8, marginTop: compact ? 28 : 16, flexWrap: "wrap" }}>
+      <span className="dim small">Follow another repository:</span>
+      <input className="input mono" style={{ width: 240 }} value={repo} onChange={(e) => setRepo(e.target.value)} placeholder="owner/name" spellCheck={false} aria-label="Repository" />
+      {accounts.length > 1 && (
+        <select className="select" value={account} onChange={(e) => setAccount(e.target.value)} aria-label="GitHub account">
+          {accounts.map((a) => <option key={a.id} value={a.id}>{a.label}</option>)}
+        </select>
+      )}
+      <button className="btn sm" disabled={busy || !/^[\w.-]+\/[\w.-]+$/.test(repo.trim())} onClick={follow}>{busy ? "Reading…" : "Follow"}</button>
+    </div>
+  );
+}
+
+function CommitItem({ c, author, repo, churnMax, open, onToggle, ns }: { c: Commit; author: string; repo: { name: string; host: string }; churnMax: number; open: boolean; onToggle: () => void; ns: string }) {
+  // In the app the diff is fetched from GitHub when the commit is opened.
+  const [diff, setDiff] = useState(c.diff);
+  const [counts, setCounts] = useState({ additions: c.additions, deletions: c.deletions });
+  useEffect(() => {
+    if (!open || diff || !isLive()) return;
+    setDiff("Loading the diff…");
+    api.changesCommitFiles(ns, c.repoId, c.sha).then((files) => {
+      setCounts({ additions: files.reduce((n, f) => n + f.additions, 0), deletions: files.reduce((n, f) => n + f.deletions, 0) });
+      setDiff(files.map((f) => `--- ${f.filename} (${f.status}, +${f.additions} -${f.deletions})\n${f.patch ?? "(no text diff: binary or too large)"}`).join("\n\n") || "No file changes.");
+    }).catch((e) => setDiff(`Couldn't load the diff: ${errorMessage(e)}`));
+  }, [open]);
+  c = { ...c, ...counts };
   const total = c.additions + c.deletions;
   return (
     <div className={`git-commit ${c.isAgent ? "agent" : ""} ${open ? "open" : ""}`}>
@@ -171,10 +246,10 @@ function CommitItem({ c, author, repo, churnMax, open, onToggle }: { c: Commit; 
             <span style={{ flex: c.deletions, background: "var(--text-3)" }} />
           </span>
         </span>
-        <span className="mono faint small git-sha">{c.sha}</span>
+        <span className="mono faint small git-sha">{c.sha.slice(0, 7)}</span>
         <span className="mono faint small git-time">{c.at}</span>
       </button>
-      {open && <div className="git-diff"><CodeReveal code={c.diff} label="diff" /></div>}
+      {open && <div className="git-diff"><CodeReveal code={diff} label="diff" /></div>}
     </div>
   );
 }
@@ -183,6 +258,7 @@ const CI = {
   passing: { cls: "ok", icon: <CheckCircle2 size={12} />, label: "CI passing" },
   failing: { cls: "err", icon: <XCircle size={12} />, label: "CI failing" },
   pending: { cls: "", icon: <CircleDashed size={12} className="git-spin" />, label: "CI running" },
+  none: { cls: "", icon: <CircleDashed size={12} />, label: "No CI" },
 } as const;
 
 const REVIEW = {

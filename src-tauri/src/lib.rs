@@ -3,6 +3,7 @@
 
 pub mod agent;
 pub mod budget;
+pub mod changes;
 pub mod chats;
 pub mod egress;
 pub mod error;
@@ -153,6 +154,11 @@ pub fn register<R: tauri::Runtime>(builder: tauri::Builder<R>) -> tauri::Builder
         ipc::connection_create,
         ipc::connection_test,
         ipc::connection_delete,
+        ipc::changes_overview,
+        ipc::changes_follow,
+        ipc::changes_unfollow,
+        ipc::changes_sync,
+        ipc::changes_commit_files,
         ipc::provider_list,
         ipc::provider_save,
         ipc::provider_remove,
@@ -361,6 +367,7 @@ pub fn run() {
         events::spawn_engine_watcher(app.handle().clone());
         events::spawn_metrics(app.handle().clone());
         events::spawn_links(app.handle().clone());
+        events::spawn_changes(app.handle().clone());
         Ok(())
     })
     .run(tauri::generate_context!())

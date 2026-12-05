@@ -280,6 +280,8 @@ impl Db {
             // Monitoring buckets (#21) are kept 30 days whatever the transcript setting.
             let oldest = crate::metrics::now_minute() - crate::metrics::RETENTION_DAYS * 1440;
             c.execute("DELETE FROM metrics WHERE minute < ?1", [oldest])?;
+            // Changes (#29) shows a year of commits; a little more keeps the graph's first week whole.
+            c.execute("DELETE FROM git_commits WHERE ts < strftime('%Y-%m-%dT%H:%M:%SZ', 'now', '-380 days')", [])?;
             // incremental_vacuum frees one page per step: step it to the end.
             {
                 let mut st = c.prepare("PRAGMA incremental_vacuum")?;
