@@ -9,6 +9,7 @@ export type ViewId =
   | "analytics"
   | "agents"
   | "prompts"
+  | "memory"
   | "tracker"
   | "git"
   | "sandboxes"

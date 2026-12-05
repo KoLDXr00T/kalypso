@@ -404,73 +404,137 @@ fn recent(gw: &Gateway, a: &AgentRecord, limit: u32) -> Vec<Value> {
     events.iter().map(|e| json!({ "kind": e.kind, "text": clip(&e.text) })).collect()
 }
 
-/// `GET /_kalypso/memory`: what the master agent remembers.
+// ---------- Memory, for every agent (#129) ----------
+
+/// The agent behind a memory request: the one in the key's sandbox, or the one named in the
+/// `x-kalypso-agent` header when several share it. Memory must be on.
+#[allow(clippy::result_large_err)]
+fn member(gw: &Gateway, headers: &HeaderMap) -> Result<AgentRecord, Response> {
+    let Some(tok) = token(headers) else { return Err(fail(StatusCode::UNAUTHORIZED, "missing KALYPSO gateway key")) };
+    let (key_id, ns, _) = match resolve(&gw.db, tok) {
+        Ok(Some(k)) => k,
+        Ok(None) => return Err(fail(StatusCode::UNAUTHORIZED, "unknown or revoked KALYPSO gateway key")),
+        Err(e) => return Err(error(e)),
+    };
+    let Ok(Some(sandbox)) = super::secrets::sandbox_of(&gw.db, &key_id) else {
+        return Err(fail(StatusCode::FORBIDDEN, "memory is for agents, from their sandbox"));
+    };
+    let here: Vec<AgentRecord> = agent::in_sandbox(&gw.db, &sandbox).unwrap_or_default().into_iter().filter(|a| a.ns == ns).collect();
+    let named = headers.get("x-kalypso-agent").and_then(|v| v.to_str().ok()).map(str::trim).filter(|s| !s.is_empty());
+    let me = match named {
+        Some(id) => here.into_iter().find(|a| a.id == id),
+        None if here.len() == 1 => here.into_iter().next(),
+        None => None,
+    };
+    let Some(me) = me else { return Err(fail(StatusCode::FORBIDDEN, "say which agent is asking (x-kalypso-agent)")) };
+    match crate::prompts::memory_on(&gw.db, &me.ns) {
+        Ok(true) => Ok(me),
+        Ok(false) => Err(fail(StatusCode::FORBIDDEN, "the user has turned memory off; don't save or look anything up")),
+        Err(e) => Err(error(e)),
+    }
+}
+
+fn memory_view(m: &crate::memory::Memory) -> Value {
+    json!({ "id": m.id, "about": m.summary, "text": m.text, "scope": m.scope, "source": m.source, "updated": m.updated_at })
+}
+
+/// `GET /_kalypso/memory`: every memory the agent can see, newest first.
 pub async fn memories(State(gw): State<Arc<Gateway>>, headers: HeaderMap) -> Response {
-    let (me, _) = match caller(&gw, &headers) {
-        Ok(c) => c,
+    let me = match member(&gw, &headers) {
+        Ok(m) => m,
         Err(r) => return r,
     };
-    match crate::prompts::memories(&gw.db, &me.ns) {
-        Ok(m) => {
-            Json(m.into_iter().map(|m| json!({ "id": m.id, "text": m.text, "source": m.source, "at": m.created_at })).collect::<Vec<_>>())
-                .into_response()
-        }
+    match crate::memory::list(&gw.db, &me.ns, crate::memory::Viewer::Agent(&me.id), None, None) {
+        Ok(m) => Json(m.iter().map(memory_view).collect::<Vec<_>>()).into_response(),
         Err(e) => error(e),
     }
+}
+
+/// `GET /_kalypso/memory/recall?q=…`: memories matching the words (or the one with that id), best first.
+pub async fn recall(State(gw): State<Arc<Gateway>>, headers: HeaderMap, RawQuery(q): RawQuery) -> Response {
+    let me = match member(&gw, &headers) {
+        Ok(m) => m,
+        Err(r) => return r,
+    };
+    let query = q.as_deref().unwrap_or("").split('&').find_map(|kv| kv.strip_prefix("q=")).map(decode).unwrap_or_default();
+    match crate::memory::recall(&gw.db, &me.ns, crate::memory::Viewer::Agent(&me.id), &query, 8) {
+        Ok(m) => Json(m.iter().map(memory_view).collect::<Vec<_>>()).into_response(),
+        Err(e) => error(e),
+    }
+}
+
+/// A query-string value: `+` is a space, `%XX` a byte.
+fn decode(v: &str) -> String {
+    let b = v.as_bytes();
+    let mut out = Vec::with_capacity(b.len());
+    let mut i = 0;
+    while i < b.len() {
+        let hex = |j: usize| b.get(j).and_then(|c| (*c as char).to_digit(16));
+        match (b[i], hex(i + 1), hex(i + 2)) {
+            (b'%', Some(h), Some(l)) => {
+                out.push((h * 16 + l) as u8);
+                i += 3;
+            }
+            (b'+', _, _) => {
+                out.push(b' ');
+                i += 1;
+            }
+            (c, _, _) => {
+                out.push(c);
+                i += 1;
+            }
+        }
+    }
+    String::from_utf8_lossy(&out).into_owned()
 }
 
 #[derive(Deserialize)]
 pub struct Remember {
     text: String,
+    #[serde(default)]
+    about: Option<String>,
+    #[serde(default)]
+    private: bool,
 }
 
-/// `POST /_kalypso/memory`: the master agent saves a lasting fact, if memory is on.
+/// `POST /_kalypso/memory`: save a lasting fact (or update the one that says nearly the same).
 pub async fn remember(State(gw): State<Arc<Gateway>>, headers: HeaderMap, Json(req): Json<Remember>) -> Response {
-    let (me, _) = match caller(&gw, &headers) {
-        Ok(c) => c,
+    let me = match member(&gw, &headers) {
+        Ok(m) => m,
         Err(r) => return r,
     };
-    match crate::prompts::memory_on(&gw.db, &me.ns) {
-        Ok(false) => return fail(StatusCode::FORBIDDEN, "the user has turned memory off; don't save anything"),
-        Err(e) => return error(e),
-        Ok(true) => {}
-    }
-    match crate::prompts::remember(&gw.db, &me.ns, &req.text, &me.name) {
-        Ok(m) => Json(json!({ "saved": m.text })).into_response(),
+    match crate::memory::remember(&gw.db, &me.ns, Some((&me.id, &me.name)), &req.text, req.about.as_deref(), req.private) {
+        Ok(s) => {
+            Json(json!({ "id": s.memory.id, "about": s.memory.summary, "scope": s.memory.scope, "updated": s.updated })).into_response()
+        }
         Err(e) => error(e),
     }
 }
 
-/// `POST /_kalypso/memory/{id}`: the master agent corrects a fact it saved.
+/// `POST /_kalypso/memory/{id}`: correct a memory the agent can see.
 pub async fn update_memory(
     State(gw): State<Arc<Gateway>>,
     headers: HeaderMap,
     Path(id): Path<String>,
     Json(req): Json<Remember>,
 ) -> Response {
-    let (me, _) = match caller(&gw, &headers) {
-        Ok(c) => c,
+    let me = match member(&gw, &headers) {
+        Ok(m) => m,
         Err(r) => return r,
     };
-    if !crate::prompts::memory_on(&gw.db, &me.ns).unwrap_or(false) {
-        return fail(StatusCode::FORBIDDEN, "the user has turned memory off");
-    }
-    match crate::prompts::edit_memory(&gw.db, &me.ns, &id, &req.text) {
-        Ok(()) => {
-            let _ = gw.db.audit(Some(&me.ns), &me.name, "memory.update", &id);
-            Json(json!({ "updated": id })).into_response()
-        }
+    match crate::memory::edit(&gw.db, &me.ns, crate::memory::Viewer::Agent(&me.id), &id, &req.text, req.about.as_deref(), &me.name) {
+        Ok(m) => Json(json!({ "updated": m.id, "about": m.summary })).into_response(),
         Err(e) => error(e),
     }
 }
 
-/// `DELETE /_kalypso/memory/{id}`: the master agent drops a fact that no longer holds.
+/// `DELETE /_kalypso/memory/{id}`: drop a memory that no longer holds.
 pub async fn forget_memory(State(gw): State<Arc<Gateway>>, headers: HeaderMap, Path(id): Path<String>) -> Response {
-    let (me, _) = match caller(&gw, &headers) {
-        Ok(c) => c,
+    let me = match member(&gw, &headers) {
+        Ok(m) => m,
         Err(r) => return r,
     };
-    match crate::prompts::forget(&gw.db, &me.ns, &id, &me.name) {
+    match crate::memory::forget(&gw.db, &me.ns, crate::memory::Viewer::Agent(&me.id), &id, &me.name) {
         Ok(()) => Json(json!({ "forgot": id })).into_response(),
         Err(e) => error(e),
     }

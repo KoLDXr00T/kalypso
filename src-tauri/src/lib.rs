@@ -14,6 +14,7 @@ pub mod ipc;
 pub mod kx_changes;
 pub mod mcp;
 pub mod metrics;
+pub mod memory;
 pub mod ns;
 pub mod ops;
 pub mod policy;

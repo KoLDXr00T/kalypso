@@ -5,6 +5,7 @@ import {
   BarChart3,
   Bot,
   Boxes,
+  Brain,
   BrainCircuit,
   Cable,
   Check,
@@ -55,6 +56,7 @@ export const NAV: { title: string; items: NavDef[] }[] = [
     items: [
       { id: "policies", label: "Rules", icon: ShieldCheck },
       { id: "prompts", label: "Playbook", icon: ScrollText },
+      { id: "memory", label: "Memory", icon: Brain },
       { id: "budget", label: "Spend", icon: Wallet },
       { id: "secrets", label: "Vault", icon: KeyRound },
     ],
