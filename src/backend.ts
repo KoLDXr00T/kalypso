@@ -1,6 +1,5 @@
 import { useEffect, useState } from "react";
-import { invoke } from "@tauri-apps/api/core";
-import { listen } from "@tauri-apps/api/event";
+import { invoke, listen, mode } from "./transport";
 import type { PullRequest } from "./bindings/PullRequest";
 import type { BackupInfo } from "./bindings/BackupInfo";
 import type { DataInfo } from "./bindings/DataInfo";
@@ -76,9 +75,12 @@ import type { Changes as ChangesRecord } from "./bindings/Changes";
 import type { ChangedFile } from "./bindings/ChangedFile";
 import type { MemoryGraph } from "./bindings/MemoryGraph";
 
-// Calls into the Rust core (src-tauri/src/ipc.rs). In a plain browser
-// (`npm run dev`) there is no core, and the app runs on mock data instead.
-export const isLive = () => typeof window !== "undefined" && "__TAURI_INTERNALS__" in window;
+// Calls into the Rust core (src-tauri/src/ipc.rs): over Tauri IPC in the desktop app, over HTTP
+// when kalypso-server serves the page (src/transport.ts). In a plain browser (`npm run dev`)
+// there is no core, and the app runs on mock data instead.
+export const isLive = () => mode() !== "mock";
+/** The desktop app itself: its own window, updates and the system browser. */
+export const isDesktop = () => mode() === "desktop";
 
 
 export const api = {
@@ -328,8 +330,8 @@ export const onAgentUpdate = (fn: (e: AgentUpdate) => void) => listen<AgentUpdat
 /** Part of a reply still being written; never stored (the full text arrives as an update). */
 export const onAgentDelta = (fn: (e: AgentDelta) => void) => listen<AgentDelta>("agent://delta", (e) => fn(e.payload));
 
-/** Open a link in the system browser (the desktop app's webview can't), or a new tab in the browser preview. */
+/** Open a link in the system browser (the desktop app's webview can't), or a new tab in a browser. */
 export function openUrl(url: string) {
-  if (!isLive()) { window.open(url, "_blank", "noopener"); return; }
+  if (!isDesktop()) { window.open(url, "_blank", "noopener"); return; }
   import("@tauri-apps/plugin-opener").then((m) => m.openUrl(url)).catch(() => {});
 }

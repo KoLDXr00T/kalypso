@@ -26,6 +26,7 @@ pub mod prompts;
 pub mod providers;
 pub mod repo;
 pub mod sandbox;
+pub mod server;
 pub mod setup;
 pub mod skills;
 pub mod store;
@@ -217,6 +218,127 @@ pub fn register<R: tauri::Runtime>(builder: tauri::Builder<R>) -> tauri::Builder
     ])
 }
 
+/// Start the core in `dir`: logging, the store and vault, the container engine, the model
+/// gateway and egress proxy, agents and the Board. Shared by the desktop app and
+/// `kalypso-server`; each then connects [`AppState::events`] to its views, closes what it
+/// holds on sandboxes `kx` removes, and starts the relays in [`events`].
+pub async fn boot(dir: &std::path::Path) -> std::result::Result<AppState, Box<dyn std::error::Error>> {
+    std::fs::create_dir_all(dir)?;
+    init_logging(&dir.join("logs"));
+    let db = std::sync::Arc::new(store::Db::open(&dir.join("kalypso.db"))?);
+    let vault = std::sync::Arc::new(vault::Vault::load(dir)?);
+    let rt = sandbox::Runtime::detect().await;
+    tracing::info!(data = %dir.display(), runtime = %rt.kind(), key = ?vault.source, "core ready");
+
+    // First run: start with the two namespaces the prototype shows.
+    if ns::list(&db)?.is_empty() {
+        for (id, desc) in SEED {
+            ns::create(&db, &vault, &rt, id, desc).await?;
+        }
+    }
+    // Namespaces made before policies existed get the defaults once.
+    for n in ns::list(&db)? {
+        policy::seed_defaults(&db, &n.id)?;
+    }
+    // Networks can vanish (engine reset, manual cleanup); make sure every namespace has one.
+    if rt.available() {
+        for n in ns::list(&db)? {
+            if let Err(e) = rt.ensure_network(&n.id).await {
+                tracing::warn!(ns = %n.id, error = %e, "could not ensure namespace network");
+            }
+        }
+    }
+    let gw = gateway::Gateway::new(db.clone(), vault.clone(), gateway::pricing::Pricing::load(dir)?);
+    if let Err(e) = gw.listen_tcp(gateway::DEFAULT_PORT).await {
+        tracing::error!(error = %e, "model gateway could not start");
+    }
+    // Engines in a VM (Docker Desktop, Podman machine) reach it through a relay to this port.
+    if let Err(e) = gw.listen_sandbox_tcp().await {
+        tracing::warn!(error = %e, "sandbox gateway port unavailable; sandboxes on VM engines cannot reach the gateway");
+    }
+    // Sandboxes reach the gateway through this socket (Linux engines can mount it).
+    #[cfg(target_os = "linux")]
+    if let Err(e) = gw.listen_unix(dir.join("run")).await {
+        tracing::warn!(error = %e, "model gateway socket unavailable; sandboxes cannot reach the gateway");
+    }
+    // The egress proxy (#33): internet sandboxes reach hosts only through it.
+    egress::init_secret(&db)?;
+    let egress = egress::Egress::new(gw.clone());
+    #[cfg(unix)]
+    if let Err(e) = egress.listen_unix(dir.join("run").join("egress")).await {
+        tracing::warn!(error = %e, "egress proxy socket unavailable");
+    }
+    if let Err(e) = egress.listen_tcp().await {
+        tracing::warn!(error = %e, "egress proxy port unavailable");
+    }
+    // Approved secret commands (#87) run in sandboxes through the engine.
+    gw.set_runtime(rt.clone());
+    // Agents that were running when KALYPSO quit aren't supervised any more.
+    gateway::secrets::reset_after_restart(&db)?;
+    let reset = agent::reset_after_restart(&db)?;
+    if reset > 0 {
+        tracing::info!(agents = reset, "marked agents from the last session as stopped");
+    }
+    let stale = task::reset_after_restart(&db)?;
+    if stale > 0 {
+        tracing::info!(tasks = stale, "marked tasks from the last session as failed");
+    }
+    let agents = agent::supervisor::Supervisor::new(db.clone(), vault.clone(), rt.clone());
+    // The Board (#20) hands queued tasks to agents and moves them along as they answer.
+    let board = task::Board::new(db.clone(), agents.clone());
+    board.spawn();
+    // The master agent manages the others through the gateway.
+    gw.set_agents(agents.clone());
+    gw.set_board(board.clone());
+    // Store upkeep (#130): a daily backup and the retention clean-up, checked hourly.
+    {
+        let db = db.clone();
+        tauri::async_runtime::spawn(async move {
+            tokio::time::sleep(std::time::Duration::from_secs(60)).await;
+            loop {
+                let db2 = db.clone();
+                let _ = tokio::task::spawn_blocking(move || {
+                    if let Err(e) = db2.daily_backup_if_due() {
+                        tracing::warn!(error = %e, "daily backup failed");
+                    }
+                    match db2.prune() {
+                        Ok(r) if r.runs > 0 => tracing::info!(runs = r.runs, events = r.events, freed = r.freed, "old runs removed"),
+                        Ok(_) => {}
+                        Err(e) => tracing::warn!(error = %e, "retention clean-up failed"),
+                    }
+                })
+                .await;
+                tokio::time::sleep(std::time::Duration::from_secs(3600)).await;
+            }
+        });
+    }
+    // GitHub accounts (#100): checked as KALYPSO starts, then hourly, so a revoked token
+    // shows "Reconnect" and expiring ones are refreshed before they lapse.
+    let github = github::GitHub::default();
+    {
+        let (db, vault, github) = (db.clone(), vault.clone(), github.clone());
+        tauri::async_runtime::spawn(async move {
+            loop {
+                github::check_all(&db, &vault, &github).await;
+                tokio::time::sleep(std::time::Duration::from_secs(3600)).await;
+            }
+        });
+    }
+    Ok(AppState {
+        db,
+        vault,
+        rt,
+        forwards: Default::default(),
+        gateway: gw,
+        terminals: Default::default(),
+        agents,
+        board,
+        github,
+        gitlab: gitlab::GitLab::default(),
+        events: Default::default(),
+    })
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     register(
@@ -228,8 +350,6 @@ pub fn run() {
     )
     .setup(|app| {
         let dir = app.path().app_data_dir()?;
-        std::fs::create_dir_all(&dir)?;
-        init_logging(&dir.join("logs"));
         // The window starts hidden and the page shows it once its first frame is painted,
         // so it never opens blank. If the page fails to load, show it anyway.
         if let Some(win) = app.get_webview_window("main") {
@@ -241,144 +361,28 @@ pub fn run() {
                 }
             });
         }
-        let db = std::sync::Arc::new(store::Db::open(&dir.join("kalypso.db"))?);
-        let vault = std::sync::Arc::new(vault::Vault::load(&dir)?);
-        let rt = tauri::async_runtime::block_on(sandbox::Runtime::detect());
-        tracing::info!(data = %dir.display(), runtime = %rt.kind(), key = ?vault.source, "core ready");
-
-        // First run: start with the two namespaces the prototype shows.
-        if ns::list(&db)?.is_empty() {
-            for (id, desc) in SEED {
-                tauri::async_runtime::block_on(ns::create(&db, &vault, &rt, id, desc))?;
-            }
-        }
-        // Namespaces made before policies existed get the defaults once.
-        for n in ns::list(&db)? {
-            policy::seed_defaults(&db, &n.id)?;
-        }
-        // Networks can vanish (engine reset, manual cleanup); make sure every namespace has one.
-        if rt.available() {
-            for n in ns::list(&db)? {
-                if let Err(e) = tauri::async_runtime::block_on(rt.ensure_network(&n.id)) {
-                    tracing::warn!(ns = %n.id, error = %e, "could not ensure namespace network");
-                }
-            }
-        }
-        let gw = gateway::Gateway::new(db.clone(), vault.clone(), gateway::pricing::Pricing::load(&dir)?);
-        tauri::async_runtime::block_on(async {
-            if let Err(e) = gw.listen_tcp(gateway::DEFAULT_PORT).await {
-                tracing::error!(error = %e, "model gateway could not start");
-            }
-            // Engines in a VM (Docker Desktop, Podman machine) reach it through a relay to this port.
-            if let Err(e) = gw.listen_sandbox_tcp().await {
-                tracing::warn!(error = %e, "sandbox gateway port unavailable; sandboxes on VM engines cannot reach the gateway");
-            }
-            // Sandboxes reach the gateway through this socket (Linux engines can mount it).
-            #[cfg(target_os = "linux")]
-            if let Err(e) = gw.listen_unix(dir.join("run")).await {
-                tracing::warn!(error = %e, "model gateway socket unavailable; sandboxes cannot reach the gateway");
-            }
-        });
-        // The egress proxy (#33): internet sandboxes reach hosts only through it.
-        egress::init_secret(&db)?;
-        let egress = egress::Egress::new(gw.clone());
-        tauri::async_runtime::block_on(async {
-            #[cfg(unix)]
-            if let Err(e) = egress.listen_unix(dir.join("run").join("egress")).await {
-                tracing::warn!(error = %e, "egress proxy socket unavailable");
-            }
-            if let Err(e) = egress.listen_tcp().await {
-                tracing::warn!(error = %e, "egress proxy port unavailable");
-            }
-        });
-        // Approved secret commands (#87) run in sandboxes through the engine.
-        gw.set_runtime(rt.clone());
-        events::spawn_usage_events(app.handle().clone(), gw.subscribe());
-        events::spawn_budget_alerts(app.handle().clone(), gw.subscribe_alerts());
-        events::spawn_policy_events(app.handle().clone(), gw.approvals.subscribe(), gw.subscribe_policy_log());
-        events::spawn_approval_settled(app.handle().clone(), gw.approvals.subscribe_settled());
-        // Agents that were running when KALYPSO quit aren't supervised any more.
-        gateway::secrets::reset_after_restart(&db)?;
-        let reset = agent::reset_after_restart(&db)?;
-        if reset > 0 {
-            tracing::info!(agents = reset, "marked agents from the last session as stopped");
-        }
-        let stale = task::reset_after_restart(&db)?;
-        if stale > 0 {
-            tracing::info!(tasks = stale, "marked tasks from the last session as failed");
-        }
-        let agents = agent::supervisor::Supervisor::new(db.clone(), vault.clone(), rt.clone());
-        // The Board (#20) hands queued tasks to agents and moves them along as they answer.
-        let board = task::Board::new(db.clone(), agents.clone());
-        board.spawn();
-        events::spawn_task_events(app.handle().clone(), board.subscribe());
-        // The master agent manages the others through the gateway.
-        gw.set_agents(agents.clone());
-        gw.set_board(board.clone());
+        let state = tauri::async_runtime::block_on(boot(&dir))?;
         {
             // kalypso stopping or deleting a sandbox (`kx`) closes what the window holds on it.
             let app = app.handle().clone();
-            gw.set_sandbox_gone(Box::new(move |ns, id| {
+            state.gateway.set_sandbox_gone(Box::new(move |ns, id| {
                 if let Some(s) = app.try_state::<ipc::AppState>() {
                     s.forwards.close_sandbox(id);
                     s.terminals.close_sandbox(ns, id);
                 }
             }));
         }
-        events::spawn_agent_events(app.handle().clone(), agents.clone(), gw.subscribe_blocks());
-        // Store upkeep (#130): a daily backup and the retention clean-up, checked hourly.
+        // Commands that send their own events (terminal output) send them to this window.
         {
-            let db = db.clone();
-            tauri::async_runtime::spawn(async move {
-                tokio::time::sleep(std::time::Duration::from_secs(60)).await;
-                loop {
-                    let db2 = db.clone();
-                    let _ = tokio::task::spawn_blocking(move || {
-                        if let Err(e) = db2.daily_backup_if_due() {
-                            tracing::warn!(error = %e, "daily backup failed");
-                        }
-                        match db2.prune() {
-                            Ok(r) if r.runs > 0 => tracing::info!(runs = r.runs, events = r.events, freed = r.freed, "old runs removed"),
-                            Ok(_) => {}
-                            Err(e) => tracing::warn!(error = %e, "retention clean-up failed"),
-                        }
-                    })
-                    .await;
-                    tokio::time::sleep(std::time::Duration::from_secs(3600)).await;
-                }
+            let app = app.handle().clone();
+            state.events.connect(move |event, payload| {
+                use tauri::Emitter;
+                let _ = app.emit(event, payload);
             });
         }
-        // GitHub accounts (#100): checked as KALYPSO starts, then hourly, so a revoked token
-        // shows "Reconnect" and expiring ones are refreshed before they lapse.
-        let github = github::GitHub::default();
-        {
-            let (db, vault, github) = (db.clone(), vault.clone(), github.clone());
-            tauri::async_runtime::spawn(async move {
-                loop {
-                    github::check_all(&db, &vault, &github).await;
-                    tokio::time::sleep(std::time::Duration::from_secs(3600)).await;
-                }
-            });
-        }
-        app.manage(AppState {
-            db,
-            vault,
-            rt,
-            forwards: Default::default(),
-            gateway: gw,
-            terminals: Default::default(),
-            agents,
-            board,
-            github,
-            gitlab: gitlab::GitLab::default(),
-        });
-        events::spawn_sandbox_watcher(app.handle().clone());
-        // No engine yet (Podman or Docker not running, or started after KALYPSO): keep looking,
-        // and connect as soon as one answers, without a restart.
-        events::spawn_engine_watcher(app.handle().clone());
-        events::spawn_metrics(app.handle().clone());
-        events::spawn_links(app.handle().clone());
-        events::spawn_changes(app.handle().clone());
+        app.manage(state);
+        events::spawn_forwarders(app.handle().clone());
+        events::spawn_watchers(app.handle().clone());
         Ok(())
     })
     .run(tauri::generate_context!())

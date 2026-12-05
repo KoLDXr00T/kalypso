@@ -31,6 +31,27 @@ pub struct AppState {
     pub board: Arc<crate::task::Board>,
     pub github: crate::github::GitHub,
     pub gitlab: crate::gitlab::GitLab,
+    /// Events a command sends itself (a terminal's output).
+    pub events: crate::events::Sink,
+}
+
+/// The core as a command sees it. In the desktop app Tauri hands it over from its managed
+/// [`AppState`]; the headless server (`server.rs`) hands over its own, so both run the
+/// same command code.
+pub struct Core<'r>(pub &'r AppState);
+
+impl std::ops::Deref for Core<'_> {
+    type Target = AppState;
+    fn deref(&self) -> &AppState {
+        self.0
+    }
+}
+
+impl<'r, 'de: 'r, R: tauri::Runtime> tauri::ipc::CommandArg<'de, R> for Core<'r> {
+    fn from_command(c: tauri::ipc::CommandItem<'de, R>) -> std::result::Result<Self, tauri::ipc::InvokeError> {
+        let s: State<'r, AppState> = tauri::ipc::CommandArg::from_command(c)?;
+        Ok(Core(s.inner()))
+    }
 }
 
 fn ensure_ns(s: &AppState, ns: &str) -> Result<()> {
@@ -51,7 +72,7 @@ pub struct CoreInfo {
 }
 
 #[tauri::command]
-pub fn core_info(s: State<'_, AppState>) -> CoreInfo {
+pub fn core_info(s: Core<'_>) -> CoreInfo {
     CoreInfo { version: env!("CARGO_PKG_VERSION"), runtime: s.rt.kind(), key_source: s.vault.source }
 }
 
@@ -59,13 +80,13 @@ pub fn core_info(s: State<'_, AppState>) -> CoreInfo {
 
 /// The container engine KALYPSO is connected to, and whether one can be found now.
 #[tauri::command]
-pub async fn setup_engine(s: State<'_, AppState>) -> Result<crate::setup::EngineStatus> {
+pub async fn setup_engine(s: Core<'_>) -> Result<crate::setup::EngineStatus> {
     Ok(crate::setup::engine_status(&s.rt).await)
 }
 
 /// Try the namespace's Anthropic key with a free call.
 #[tauri::command]
-pub async fn setup_key_check(s: State<'_, AppState>, ns: String) -> Result<crate::setup::KeyCheck> {
+pub async fn setup_key_check(s: Core<'_>, ns: String) -> Result<crate::setup::KeyCheck> {
     ensure_ns(&s, &ns)?;
     crate::setup::check_anthropic_key(&s.db, &s.vault, &ns).await
 }
@@ -86,19 +107,19 @@ pub struct GhInfo {
 }
 
 #[tauri::command]
-pub fn gh_info(s: State<'_, AppState>) -> GhInfo {
+pub fn gh_info(s: Core<'_>) -> GhInfo {
     GhInfo { sign_in: github::client_id(&s.db).is_some() }
 }
 
 #[tauri::command]
-pub fn gh_accounts(s: State<'_, AppState>) -> Result<Vec<github::Account>> {
+pub fn gh_accounts(s: Core<'_>) -> Result<Vec<github::Account>> {
     github::list(&s.db)
 }
 
 /// Connect an account with a pasted token, or reconnect `replace` with a new one.
 #[tauri::command]
 pub async fn gh_connect_token(
-    s: State<'_, AppState>,
+    s: Core<'_>,
     label: String,
     token: String,
     namespaces: Vec<String>,
@@ -113,7 +134,7 @@ pub async fn gh_connect_token(
 }
 
 #[tauri::command]
-pub async fn gh_device_start(s: State<'_, AppState>) -> Result<github::DeviceStart> {
+pub async fn gh_device_start(s: Core<'_>) -> Result<github::DeviceStart> {
     let cid = github::client_id(&s.db)
         .ok_or_else(|| KalypsoError::Invalid("Sign-in with GitHub isn't set up in this build. Paste a token instead.".into()))?;
     s.github.device_start(&cid).await
@@ -122,7 +143,7 @@ pub async fn gh_device_start(s: State<'_, AppState>) -> Result<github::DeviceSta
 /// One poll of a device sign-in; connects the account once the user has approved.
 #[tauri::command]
 pub async fn gh_device_poll(
-    s: State<'_, AppState>,
+    s: Core<'_>,
     device_code: String,
     label: String,
     namespaces: Vec<String>,
@@ -142,29 +163,29 @@ pub async fn gh_device_poll(
 }
 
 #[tauri::command]
-pub fn gh_account_rename(s: State<'_, AppState>, id: String, label: String) -> Result<github::Account> {
+pub fn gh_account_rename(s: Core<'_>, id: String, label: String) -> Result<github::Account> {
     github::rename(&s.db, &id, &label)
 }
 
 #[tauri::command]
-pub fn gh_account_namespaces(s: State<'_, AppState>, id: String, namespaces: Vec<String>) -> Result<github::Account> {
+pub fn gh_account_namespaces(s: Core<'_>, id: String, namespaces: Vec<String>) -> Result<github::Account> {
     github::set_namespaces(&s.db, &id, &namespaces)?;
     github::get(&s.db, &id)
 }
 
 #[tauri::command]
-pub fn gh_account_remove(s: State<'_, AppState>, id: String) -> Result<()> {
+pub fn gh_account_remove(s: Core<'_>, id: String) -> Result<()> {
     github::remove(&s.db, &id)
 }
 
 #[tauri::command]
-pub async fn gh_account_check(s: State<'_, AppState>, id: String) -> Result<github::Account> {
+pub async fn gh_account_check(s: Core<'_>, id: String) -> Result<github::Account> {
     github::check(&s.db, &s.vault, &s.github, &id).await
 }
 
 /// Repositories a namespace can reach, across the accounts it may use.
 #[tauri::command]
-pub async fn gh_repos(s: State<'_, AppState>, ns: String, query: String) -> Result<Vec<github::Repo>> {
+pub async fn gh_repos(s: Core<'_>, ns: String, query: String) -> Result<Vec<github::Repo>> {
     ensure_ns(&s, &ns)?;
     github::repos(&s.db, &s.vault, &s.github, &ns, &query).await
 }
@@ -172,14 +193,14 @@ pub async fn gh_repos(s: State<'_, AppState>, ns: String, query: String) -> Resu
 // ---------- GitLab accounts (#29) ----------
 
 #[tauri::command]
-pub fn gl_accounts(s: State<'_, AppState>) -> Result<Vec<crate::gitlab::Account>> {
+pub fn gl_accounts(s: Core<'_>) -> Result<Vec<crate::gitlab::Account>> {
     crate::gitlab::list(&s.db)
 }
 
 /// Connect a GitLab account from a personal access token, or reconnect one (`replace`).
 #[tauri::command]
 pub async fn gl_connect(
-    s: State<'_, AppState>,
+    s: Core<'_>,
     host: String,
     label: String,
     token: String,
@@ -190,36 +211,36 @@ pub async fn gl_connect(
 }
 
 #[tauri::command]
-pub fn gl_account_rename(s: State<'_, AppState>, id: String, label: String) -> Result<crate::gitlab::Account> {
+pub fn gl_account_rename(s: Core<'_>, id: String, label: String) -> Result<crate::gitlab::Account> {
     crate::gitlab::rename(&s.db, &id, &label)
 }
 
 #[tauri::command]
-pub fn gl_account_namespaces(s: State<'_, AppState>, id: String, namespaces: Vec<String>) -> Result<crate::gitlab::Account> {
+pub fn gl_account_namespaces(s: Core<'_>, id: String, namespaces: Vec<String>) -> Result<crate::gitlab::Account> {
     crate::gitlab::set_namespaces(&s.db, &id, &namespaces)?;
     crate::gitlab::get(&s.db, &id)
 }
 
 #[tauri::command]
-pub fn gl_account_remove(s: State<'_, AppState>, id: String) -> Result<()> {
+pub fn gl_account_remove(s: Core<'_>, id: String) -> Result<()> {
     crate::gitlab::remove(&s.db, &id)
 }
 
 #[tauri::command]
-pub async fn gl_account_check(s: State<'_, AppState>, id: String) -> Result<crate::gitlab::Account> {
+pub async fn gl_account_check(s: Core<'_>, id: String) -> Result<crate::gitlab::Account> {
     crate::gitlab::check(&s.db, &s.vault, &s.gitlab, &id).await
 }
 
 /// Projects one of the namespace's GitLab accounts is a member of, for the follow picker.
 #[tauri::command]
-pub async fn gl_projects(s: State<'_, AppState>, ns: String, account_id: String, query: String) -> Result<Vec<crate::gitlab::Project>> {
+pub async fn gl_projects(s: Core<'_>, ns: String, account_id: String, query: String) -> Result<Vec<crate::gitlab::Project>> {
     ensure_ns(&s, &ns)?;
     crate::gitlab::projects(&s.db, &s.vault, &s.gitlab, &ns, &account_id, &query).await
 }
 
 /// Pull requests opened from an agent's branch in its linked repository (#100).
 #[tauri::command]
-pub async fn agent_pull_requests(s: State<'_, AppState>, ns: String, id: String) -> Result<Vec<github::PullRequest>> {
+pub async fn agent_pull_requests(s: Core<'_>, ns: String, id: String) -> Result<Vec<github::PullRequest>> {
     let a = agent::get(&s.db, &ns, &id)?;
     let (Some(repo), Some(branch), Some(account)) = (a.repo, a.branch, a.repo_account) else { return Ok(vec![]) };
     if !github::for_ns(&s.db, &ns)?.iter().any(|x| x.id == account) {
@@ -232,97 +253,97 @@ pub async fn agent_pull_requests(s: State<'_, AppState>, ns: String, id: String)
 // ---------- Audit log ----------
 
 #[tauri::command]
-pub fn audit_list(s: State<'_, AppState>, ns: Option<String>, action: Option<String>, limit: Option<u32>) -> Result<Vec<AuditEntry>> {
+pub fn audit_list(s: Core<'_>, ns: Option<String>, action: Option<String>, limit: Option<u32>) -> Result<Vec<AuditEntry>> {
     s.db.audit_list(ns.as_deref(), action.as_deref(), limit.unwrap_or(200))
 }
 
 // ---------- Data: backups, restore and retention (#130) ----------
 
 #[tauri::command]
-pub fn data_info(s: State<'_, AppState>) -> Result<crate::store::data::DataInfo> {
+pub fn data_info(s: Core<'_>) -> Result<crate::store::data::DataInfo> {
     s.db.data_info()
 }
 
 #[tauri::command]
-pub fn data_backup(s: State<'_, AppState>) -> Result<crate::store::data::BackupInfo> {
+pub fn data_backup(s: Core<'_>) -> Result<crate::store::data::BackupInfo> {
     let b = s.db.backup_now()?;
     s.db.audit(None, "user", "data.backup", &b.name)?;
     Ok(b)
 }
 
 #[tauri::command]
-pub fn data_restore(s: State<'_, AppState>, name: String) -> Result<()> {
+pub fn data_restore(s: Core<'_>, name: String) -> Result<()> {
     s.db.schedule_restore(&name)?;
     s.db.audit(None, "user", "data.restore", &name)
 }
 
 #[tauri::command]
-pub fn data_restore_cancel(s: State<'_, AppState>) -> Result<()> {
+pub fn data_restore_cancel(s: Core<'_>) -> Result<()> {
     s.db.cancel_restore()
 }
 
 #[tauri::command]
-pub fn data_set_retention(s: State<'_, AppState>, days: u32) -> Result<()> {
+pub fn data_set_retention(s: Core<'_>, days: u32) -> Result<()> {
     s.db.set_retention_days(days)?;
     s.db.audit(None, "user", "data.retention", &days.to_string())
 }
 
 #[tauri::command]
-pub fn data_prune(s: State<'_, AppState>) -> Result<crate::store::data::PruneReport> {
+pub fn data_prune(s: Core<'_>) -> Result<crate::store::data::PruneReport> {
     s.db.prune()
 }
 
 // ---------- Settings ----------
 
 #[tauri::command]
-pub fn settings_get(s: State<'_, AppState>, key: String) -> Result<Option<serde_json::Value>> {
+pub fn settings_get(s: Core<'_>, key: String) -> Result<Option<serde_json::Value>> {
     s.db.setting(&key)
 }
 
 #[tauri::command]
-pub fn settings_set(s: State<'_, AppState>, key: String, value: serde_json::Value) -> Result<()> {
+pub fn settings_set(s: Core<'_>, key: String, value: serde_json::Value) -> Result<()> {
     s.db.set_setting(&key, &value)
 }
 
 // ---------- Namespaces ----------
 
 #[tauri::command]
-pub fn ns_list(s: State<'_, AppState>) -> Result<Vec<Namespace>> {
+pub fn ns_list(s: Core<'_>) -> Result<Vec<Namespace>> {
     ns::list(&s.db)
 }
 
 #[tauri::command]
-pub async fn ns_create(s: State<'_, AppState>, id: String, description: String) -> Result<Namespace> {
+pub async fn ns_create(s: Core<'_>, id: String, description: String) -> Result<Namespace> {
     ns::create(&s.db, &s.vault, &s.rt, &id, &description).await
 }
 
 #[tauri::command]
-pub async fn ns_delete(s: State<'_, AppState>, ns: String) -> Result<()> {
+pub async fn ns_delete(s: Core<'_>, ns: String) -> Result<()> {
     ns::delete(&s.db, &s.rt, &ns).await
 }
 
 // ---------- Secrets ----------
 
 #[tauri::command]
-pub fn secret_list(s: State<'_, AppState>, ns: String) -> Result<Vec<SecretMeta>> {
+pub fn secret_list(s: Core<'_>, ns: String) -> Result<Vec<SecretMeta>> {
     ensure_ns(&s, &ns)?;
     s.vault.list(&s.db, &ns)
 }
 
 #[tauri::command]
-pub async fn secret_set(s: State<'_, AppState>, ns: String, key: String, value: String, scope: String) -> Result<SecretMeta> {
+pub async fn secret_set(s: Core<'_>, ns: String, key: String, value: String, scope: String) -> Result<SecretMeta> {
     ensure_ns(&s, &ns)?;
     crate::ops::secret_set(&s.db, &s.vault, &s.rt, &ns, &key, &value, &scope).await
 }
 
 #[tauri::command]
-pub fn secret_reveal(s: State<'_, AppState>, ns: String, id: String) -> Result<String> {
+pub fn secret_reveal(s: Core<'_>, ns: String, id: String) -> Result<String> {
     ensure_ns(&s, &ns)?;
     s.vault.reveal(&s.db, &ns, &id)
 }
 
 #[tauri::command]
-pub async fn secret_delete(s: State<'_, AppState>, ns: String, id: String) -> Result<()> {
+pub async fn secret_delete(s: Core<'_>, ns: String, id: String) -> Result<()> {
     ensure_ns(&s, &ns)?;
     s.vault.delete(&s.db, &ns, &id)?;
     sandbox::redeliver_running(&s.db, &s.vault, &s.rt, &ns).await;
@@ -332,32 +353,32 @@ pub async fn secret_delete(s: State<'_, AppState>, ns: String, id: String) -> Re
 // ---------- Model gateway ----------
 
 #[tauri::command]
-pub fn gateway_info(s: State<'_, AppState>) -> GatewayInfo {
+pub fn gateway_info(s: Core<'_>) -> GatewayInfo {
     s.gateway.info()
 }
 
 #[tauri::command]
-pub fn gateway_key_list(s: State<'_, AppState>, ns: String) -> Result<Vec<GatewayKey>> {
+pub fn gateway_key_list(s: Core<'_>, ns: String) -> Result<Vec<GatewayKey>> {
     ensure_ns(&s, &ns)?;
     gateway::list_keys(&s.db, &ns)
 }
 
 /// A key for a tool outside KALYPSO. The token is returned once and never again.
 #[tauri::command]
-pub fn gateway_key_create(s: State<'_, AppState>, ns: String, label: String) -> Result<MintedKey> {
+pub fn gateway_key_create(s: Core<'_>, ns: String, label: String) -> Result<MintedKey> {
     ensure_ns(&s, &ns)?;
     gateway::mint(&s.db, &ns, None, &label)
 }
 
 #[tauri::command]
-pub fn gateway_key_revoke(s: State<'_, AppState>, ns: String, id: String) -> Result<()> {
+pub fn gateway_key_revoke(s: Core<'_>, ns: String, id: String) -> Result<()> {
     ensure_ns(&s, &ns)?;
     gateway::revoke_key(&s.db, &ns, &id)
 }
 
 /// Spend over the last `days` days; all namespaces when `ns` is omitted.
 #[tauri::command]
-pub fn usage_summary(s: State<'_, AppState>, ns: Option<String>, days: Option<u32>) -> Result<UsageSummary> {
+pub fn usage_summary(s: Core<'_>, ns: Option<String>, days: Option<u32>) -> Result<UsageSummary> {
     if let Some(ns) = &ns {
         ensure_ns(&s, ns)?;
     }
@@ -366,14 +387,14 @@ pub fn usage_summary(s: State<'_, AppState>, ns: Option<String>, days: Option<u3
 
 /// Models with a price in pricing.toml, for picking a downgrade target.
 #[tauri::command]
-pub fn pricing_models(s: State<'_, AppState>) -> Vec<String> {
+pub fn pricing_models(s: Core<'_>) -> Vec<String> {
     s.gateway.pricing.table().models()
 }
 
 // ---------- Budgets ----------
 
 #[tauri::command]
-pub fn budget_overview(s: State<'_, AppState>, ns: String) -> Result<BudgetOverview> {
+pub fn budget_overview(s: Core<'_>, ns: String) -> Result<BudgetOverview> {
     ensure_ns(&s, &ns)?;
     budget::overview(&s.db, &ns)
 }
@@ -381,25 +402,25 @@ pub fn budget_overview(s: State<'_, AppState>, ns: String) -> Result<BudgetOverv
 /// `monthly_limit` in millionths of a dollar (0 for none); `alert_at` as a fraction.
 /// Refuse models with no known price while a monthly limit is set (#138).
 #[tauri::command]
-pub fn budget_block_unpriced(s: State<'_, AppState>, ns: String, on: bool) -> Result<Budget> {
+pub fn budget_block_unpriced(s: Core<'_>, ns: String, on: bool) -> Result<Budget> {
     ensure_ns(&s, &ns)?;
     budget::set_block_unpriced(&s.db, &ns, on)
 }
 
 #[tauri::command]
-pub fn budget_set(s: State<'_, AppState>, ns: String, monthly_limit: i64, alert_at: f64) -> Result<Budget> {
+pub fn budget_set(s: Core<'_>, ns: String, monthly_limit: i64, alert_at: f64) -> Result<Budget> {
     ensure_ns(&s, &ns)?;
     budget::set(&s.db, &ns, monthly_limit, alert_at)
 }
 
 #[tauri::command]
-pub fn budget_rule_create(s: State<'_, AppState>, ns: String, rule: NewBudgetRule) -> Result<BudgetRule> {
+pub fn budget_rule_create(s: Core<'_>, ns: String, rule: NewBudgetRule) -> Result<BudgetRule> {
     ensure_ns(&s, &ns)?;
     budget::create_rule(&s.db, &ns, rule)
 }
 
 #[tauri::command]
-pub fn budget_rule_delete(s: State<'_, AppState>, ns: String, id: String) -> Result<()> {
+pub fn budget_rule_delete(s: Core<'_>, ns: String, id: String) -> Result<()> {
     ensure_ns(&s, &ns)?;
     budget::delete_rule(&s.db, &ns, &id)
 }
@@ -408,46 +429,46 @@ pub fn budget_rule_delete(s: State<'_, AppState>, ns: String, id: String) -> Res
 
 /// The namespace's policies and the ones that apply everywhere.
 #[tauri::command]
-pub fn policy_list(s: State<'_, AppState>, ns: String) -> Result<Vec<Policy>> {
+pub fn policy_list(s: Core<'_>, ns: String) -> Result<Vec<Policy>> {
     ensure_ns(&s, &ns)?;
     policy::list(&s.db, &ns)
 }
 
 #[tauri::command]
-pub fn policy_create(s: State<'_, AppState>, ns: String, policy: NewPolicy) -> Result<Policy> {
+pub fn policy_create(s: Core<'_>, ns: String, policy: NewPolicy) -> Result<Policy> {
     ensure_ns(&s, &ns)?;
     policy::create(&s.db, &ns, policy)
 }
 
 #[tauri::command]
-pub fn policy_update(s: State<'_, AppState>, ns: String, id: String, patch: PolicyPatch) -> Result<Policy> {
+pub fn policy_update(s: Core<'_>, ns: String, id: String, patch: PolicyPatch) -> Result<Policy> {
     ensure_ns(&s, &ns)?;
     policy::update(&s.db, &ns, &id, patch)
 }
 
 #[tauri::command]
-pub fn policy_delete(s: State<'_, AppState>, ns: String, id: String) -> Result<()> {
+pub fn policy_delete(s: Core<'_>, ns: String, id: String) -> Result<()> {
     ensure_ns(&s, &ns)?;
     policy::delete(&s.db, &ns, &id)
 }
 
 /// Newest first.
 #[tauri::command]
-pub fn policy_events(s: State<'_, AppState>, ns: String, limit: Option<u32>) -> Result<Vec<PolicyEvent>> {
+pub fn policy_events(s: Core<'_>, ns: String, limit: Option<u32>) -> Result<Vec<PolicyEvent>> {
     ensure_ns(&s, &ns)?;
     policy::events(&s.db, &ns, limit.unwrap_or(200))
 }
 
 /// Recent on-request secret grants (#87), newest first. Never values.
 #[tauri::command]
-pub fn secret_grants(s: State<'_, AppState>, ns: String, limit: Option<u32>) -> Result<Vec<crate::gateway::SecretGrant>> {
+pub fn secret_grants(s: Core<'_>, ns: String, limit: Option<u32>) -> Result<Vec<crate::gateway::SecretGrant>> {
     ensure_ns(&s, &ns)?;
     crate::gateway::secrets::list(&s.db, &ns, limit.unwrap_or(50).min(500))
 }
 
 /// Stop a command that is running with a secret, now.
 #[tauri::command]
-pub fn secret_grant_revoke(s: State<'_, AppState>, ns: String, id: String) -> Result<()> {
+pub fn secret_grant_revoke(s: Core<'_>, ns: String, id: String) -> Result<()> {
     ensure_ns(&s, &ns)?;
     if !s.gateway.grants.revoke(&ns, &id) {
         return Err(KalypsoError::NotFound(format!("running grant {id}")));
@@ -458,14 +479,14 @@ pub fn secret_grant_revoke(s: State<'_, AppState>, ns: String, id: String) -> Re
 
 /// Calls waiting for the user's decision.
 #[tauri::command]
-pub fn policy_pending(s: State<'_, AppState>, ns: String) -> Result<Vec<ApprovalRequest>> {
+pub fn policy_pending(s: Core<'_>, ns: String) -> Result<Vec<ApprovalRequest>> {
     ensure_ns(&s, &ns)?;
     Ok(s.gateway.approvals.pending(&ns))
 }
 
 /// Answer a waiting call. `remember` approves the same policy for the rest of the run.
 #[tauri::command]
-pub fn policy_decide(s: State<'_, AppState>, ns: String, id: String, approve: bool, remember: Option<bool>) -> Result<()> {
+pub fn policy_decide(s: Core<'_>, ns: String, id: String, approve: bool, remember: Option<bool>) -> Result<()> {
     ensure_ns(&s, &ns)?;
     s.gateway.approvals.decide(&ns, &id, approve, remember.unwrap_or(false))?;
     s.db.audit(Some(&ns), "user", if approve { "policy.approve" } else { "policy.deny" }, &id)
@@ -475,34 +496,34 @@ pub fn policy_decide(s: State<'_, AppState>, ns: String, id: String, approve: bo
 
 /// Sandbox providers available on this machine, default first.
 #[tauri::command]
-pub fn sandbox_providers(s: State<'_, AppState>) -> Vec<ProviderInfo> {
+pub fn sandbox_providers(s: Core<'_>) -> Vec<ProviderInfo> {
     s.rt.infos()
 }
 
 #[tauri::command]
-pub fn sandbox_list(s: State<'_, AppState>, ns: String) -> Result<Vec<SandboxRecord>> {
+pub fn sandbox_list(s: Core<'_>, ns: String) -> Result<Vec<SandboxRecord>> {
     ensure_ns(&s, &ns)?;
     sandbox::list(&s.db, &ns)
 }
 
 #[tauri::command]
-pub async fn sandbox_create(s: State<'_, AppState>, ns: String, spec: NewSandbox) -> Result<SandboxRecord> {
+pub async fn sandbox_create(s: Core<'_>, ns: String, spec: NewSandbox) -> Result<SandboxRecord> {
     ensure_ns(&s, &ns)?;
     sandbox::create(&s.db, &s.rt, &ns, spec).await
 }
 
 #[tauri::command]
-pub async fn sandbox_start(s: State<'_, AppState>, ns: String, id: String) -> Result<SandboxRecord> {
+pub async fn sandbox_start(s: Core<'_>, ns: String, id: String) -> Result<SandboxRecord> {
     crate::ops::sandbox_start(&s.db, &s.vault, &s.rt, &ns, &id).await
 }
 
 #[tauri::command]
-pub async fn sandbox_pause(s: State<'_, AppState>, ns: String, id: String) -> Result<SandboxRecord> {
+pub async fn sandbox_pause(s: Core<'_>, ns: String, id: String) -> Result<SandboxRecord> {
     sandbox::pause(&s.db, &s.rt, &ns, &id).await
 }
 
 #[tauri::command]
-pub async fn sandbox_stop(s: State<'_, AppState>, ns: String, id: String) -> Result<SandboxRecord> {
+pub async fn sandbox_stop(s: Core<'_>, ns: String, id: String) -> Result<SandboxRecord> {
     let rec = crate::ops::sandbox_stop(&s.db, &s.rt, &s.agents, &ns, &id).await?;
     s.forwards.close_sandbox(&id);
     s.terminals.close_sandbox(&ns, &id);
@@ -510,7 +531,7 @@ pub async fn sandbox_stop(s: State<'_, AppState>, ns: String, id: String) -> Res
 }
 
 #[tauri::command]
-pub async fn sandbox_delete(s: State<'_, AppState>, ns: String, id: String) -> Result<()> {
+pub async fn sandbox_delete(s: Core<'_>, ns: String, id: String) -> Result<()> {
     crate::ops::sandbox_delete(&s.db, &s.rt, &s.agents, &ns, &id).await?;
     s.forwards.close_sandbox(&id);
     s.terminals.close_sandbox(&ns, &id);
@@ -520,38 +541,38 @@ pub async fn sandbox_delete(s: State<'_, AppState>, ns: String, id: String) -> R
 // ---------- Agents ----------
 
 #[tauri::command]
-pub fn agent_list(s: State<'_, AppState>, ns: String) -> Result<Vec<AgentRecord>> {
+pub fn agent_list(s: Core<'_>, ns: String) -> Result<Vec<AgentRecord>> {
     ensure_ns(&s, &ns)?;
     agent::list(&s.db, &ns)
 }
 
 #[tauri::command]
-pub fn agent_create(s: State<'_, AppState>, ns: String, agent: NewAgent) -> Result<AgentRecord> {
+pub fn agent_create(s: Core<'_>, ns: String, agent: NewAgent) -> Result<AgentRecord> {
     ensure_ns(&s, &ns)?;
     agent::create(&s.db, &ns, agent)
 }
 
 /// Changes apply from the agent's next start.
 #[tauri::command]
-pub async fn agent_update(s: State<'_, AppState>, ns: String, id: String, patch: AgentPatch) -> Result<AgentRecord> {
+pub async fn agent_update(s: Core<'_>, ns: String, id: String, patch: AgentPatch) -> Result<AgentRecord> {
     ensure_ns(&s, &ns)?;
     crate::ops::agent_update(&s.db, &s.vault, &s.rt, &ns, &id, patch).await
 }
 
 #[tauri::command]
-pub async fn agent_delete(s: State<'_, AppState>, ns: String, id: String) -> Result<()> {
+pub async fn agent_delete(s: Core<'_>, ns: String, id: String) -> Result<()> {
     ensure_ns(&s, &ns)?;
     crate::ops::agent_delete(&s.db, &s.agents, &ns, &id).await
 }
 
 #[tauri::command]
-pub async fn agent_start(s: State<'_, AppState>, ns: String, id: String) -> Result<AgentRecord> {
+pub async fn agent_start(s: Core<'_>, ns: String, id: String) -> Result<AgentRecord> {
     ensure_ns(&s, &ns)?;
     s.agents.start(&ns, &id).await
 }
 
 #[tauri::command]
-pub async fn agent_stop(s: State<'_, AppState>, ns: String, id: String) -> Result<AgentRecord> {
+pub async fn agent_stop(s: Core<'_>, ns: String, id: String) -> Result<AgentRecord> {
     ensure_ns(&s, &ns)?;
     // Stopping kalypso also stops the work it set going, unless the user turned that off (#160).
     if agent::get(&s.db, &ns, &id)?.master {
@@ -563,19 +584,19 @@ pub async fn agent_stop(s: State<'_, AppState>, ns: String, id: String) -> Resul
 }
 
 #[tauri::command]
-pub async fn agent_pause(s: State<'_, AppState>, ns: String, id: String) -> Result<AgentRecord> {
+pub async fn agent_pause(s: Core<'_>, ns: String, id: String) -> Result<AgentRecord> {
     ensure_ns(&s, &ns)?;
     s.agents.pause(&ns, &id, "paused by you").await
 }
 
 #[tauri::command]
-pub async fn agent_resume(s: State<'_, AppState>, ns: String, id: String) -> Result<AgentRecord> {
+pub async fn agent_resume(s: Core<'_>, ns: String, id: String) -> Result<AgentRecord> {
     ensure_ns(&s, &ns)?;
     s.agents.resume(&ns, &id).await
 }
 
 #[tauri::command]
-pub async fn agent_send(s: State<'_, AppState>, ns: String, id: String, message: String) -> Result<()> {
+pub async fn agent_send(s: Core<'_>, ns: String, id: String, message: String) -> Result<()> {
     ensure_ns(&s, &ns)?;
     s.agents.send(&ns, &id, &message).await
 }
@@ -583,14 +604,14 @@ pub async fn agent_send(s: State<'_, AppState>, ns: String, id: String, message:
 /// Newest first.
 /// The namespace's master agent (the one Chat talks to), if it has been created.
 #[tauri::command]
-pub fn master_get(s: State<'_, AppState>, ns: String) -> Result<Option<AgentRecord>> {
+pub fn master_get(s: Core<'_>, ns: String) -> Result<Option<AgentRecord>> {
     ensure_ns(&s, &ns)?;
     agent::master::get(&s.db, &ns)
 }
 
 /// The namespace's master agent, created with its sandbox the first time.
 #[tauri::command]
-pub async fn master_ensure(s: State<'_, AppState>, ns: String, model: Option<String>) -> Result<AgentRecord> {
+pub async fn master_ensure(s: Core<'_>, ns: String, model: Option<String>) -> Result<AgentRecord> {
     ensure_ns(&s, &ns)?;
     let created = agent::master::get(&s.db, &ns)?.is_none();
     let model = model.map(|m| m.trim().to_string()).filter(|m| !m.is_empty());
@@ -603,7 +624,7 @@ pub async fn master_ensure(s: State<'_, AppState>, ns: String, model: Option<Str
 
 /// A fresh conversation with the master agent; earlier ones stay readable.
 #[tauri::command]
-pub async fn master_new_chat(s: State<'_, AppState>, ns: String) -> Result<Option<AgentRecord>> {
+pub async fn master_new_chat(s: Core<'_>, ns: String) -> Result<Option<AgentRecord>> {
     ensure_ns(&s, &ns)?;
     agent::master::new_chat(&s.db, &s.rt, &s.agents, &s.board, &ns).await
 }
@@ -612,34 +633,34 @@ pub async fn master_new_chat(s: State<'_, AppState>, ns: String) -> Result<Optio
 
 /// The namespace's chats, oldest first (archived ones too); there is always at least one.
 #[tauri::command]
-pub fn chat_list(s: State<'_, AppState>, ns: String) -> Result<Vec<crate::chats::Chat>> {
+pub fn chat_list(s: Core<'_>, ns: String) -> Result<Vec<crate::chats::Chat>> {
     ensure_ns(&s, &ns)?;
     crate::chats::list(&s.db, &ns)
 }
 
 /// A new chat: the master agent starts a fresh conversation, and earlier chats stay readable.
 #[tauri::command]
-pub async fn chat_create(s: State<'_, AppState>, ns: String) -> Result<crate::chats::Chat> {
+pub async fn chat_create(s: Core<'_>, ns: String) -> Result<crate::chats::Chat> {
     ensure_ns(&s, &ns)?;
     agent::master::new_chat(&s.db, &s.rt, &s.agents, &s.board, &ns).await?;
     crate::chats::create(&s.db, &ns)
 }
 
 #[tauri::command]
-pub fn chat_rename(s: State<'_, AppState>, ns: String, id: String, title: String) -> Result<crate::chats::Chat> {
+pub fn chat_rename(s: Core<'_>, ns: String, id: String, title: String) -> Result<crate::chats::Chat> {
     ensure_ns(&s, &ns)?;
     crate::chats::rename(&s.db, &ns, &id, &title)
 }
 
 #[tauri::command]
-pub fn chat_archive(s: State<'_, AppState>, ns: String, id: String, archived: bool) -> Result<crate::chats::Chat> {
+pub fn chat_archive(s: Core<'_>, ns: String, id: String, archived: bool) -> Result<crate::chats::Chat> {
     ensure_ns(&s, &ns)?;
     crate::chats::archive(&s.db, &ns, &id, archived)
 }
 
 /// Delete a chat and what was said in it. Deleting the current chat starts a new one first.
 #[tauri::command]
-pub async fn chat_delete(s: State<'_, AppState>, ns: String, id: String) -> Result<()> {
+pub async fn chat_delete(s: Core<'_>, ns: String, id: String) -> Result<()> {
     ensure_ns(&s, &ns)?;
     if crate::chats::is_newest(&s.db, &ns, &id)? {
         agent::master::new_chat(&s.db, &s.rt, &s.agents, &s.board, &ns).await?;
@@ -650,14 +671,14 @@ pub async fn chat_delete(s: State<'_, AppState>, ns: String, id: String) -> Resu
 
 /// The ids of chats whose name or transcript contains `query`.
 #[tauri::command]
-pub fn chat_search(s: State<'_, AppState>, ns: String, query: String) -> Result<Vec<String>> {
+pub fn chat_search(s: Core<'_>, ns: String, query: String) -> Result<Vec<String>> {
     ensure_ns(&s, &ns)?;
     crate::chats::search(&s.db, &ns, &query)
 }
 
 /// One-time move of the chats this namespace kept in the browser's storage.
 #[tauri::command]
-pub fn chat_import(s: State<'_, AppState>, ns: String, chats: Vec<crate::chats::ChatImport>) -> Result<usize> {
+pub fn chat_import(s: Core<'_>, ns: String, chats: Vec<crate::chats::ChatImport>) -> Result<usize> {
     ensure_ns(&s, &ns)?;
     crate::chats::import(&s.db, &ns, &chats)
 }
@@ -665,35 +686,31 @@ pub fn chat_import(s: State<'_, AppState>, ns: String, chats: Vec<crate::chats::
 // ---------- Prompts, chat settings and memory ----------
 
 #[tauri::command]
-pub fn prompt_list(s: State<'_, AppState>, ns: String) -> Result<Vec<crate::prompts::Prompt>> {
+pub fn prompt_list(s: Core<'_>, ns: String) -> Result<Vec<crate::prompts::Prompt>> {
     ensure_ns(&s, &ns)?;
     crate::prompts::list(&s.db, &ns)
 }
 
 #[tauri::command]
-pub fn prompt_save(s: State<'_, AppState>, ns: String, prompt: crate::prompts::PromptInput) -> Result<crate::prompts::Prompt> {
+pub fn prompt_save(s: Core<'_>, ns: String, prompt: crate::prompts::PromptInput) -> Result<crate::prompts::Prompt> {
     ensure_ns(&s, &ns)?;
     crate::prompts::save(&s.db, &ns, prompt)
 }
 
 #[tauri::command]
-pub fn prompt_delete(s: State<'_, AppState>, ns: String, id: String) -> Result<()> {
+pub fn prompt_delete(s: Core<'_>, ns: String, id: String) -> Result<()> {
     ensure_ns(&s, &ns)?;
     crate::prompts::delete(&s.db, &ns, &id)
 }
 
 #[tauri::command]
-pub fn chat_settings_get(s: State<'_, AppState>, ns: String) -> Result<crate::prompts::ChatSettings> {
+pub fn chat_settings_get(s: Core<'_>, ns: String) -> Result<crate::prompts::ChatSettings> {
     ensure_ns(&s, &ns)?;
     crate::prompts::chat_settings(&s.db, &ns)
 }
 
 #[tauri::command]
-pub fn chat_settings_set(
-    s: State<'_, AppState>,
-    ns: String,
-    settings: crate::prompts::ChatSettings,
-) -> Result<crate::prompts::ChatSettings> {
+pub fn chat_settings_set(s: Core<'_>, ns: String, settings: crate::prompts::ChatSettings) -> Result<crate::prompts::ChatSettings> {
     ensure_ns(&s, &ns)?;
     crate::prompts::set_chat_settings(&s.db, &ns, settings)
 }
@@ -701,7 +718,7 @@ pub fn chat_settings_set(
 /// Memories for the Memory page (#129): all of them, narrowed by scope, agent or a search.
 #[tauri::command]
 pub fn memory_list(
-    s: State<'_, AppState>,
+    s: Core<'_>,
     ns: String,
     scope: Option<String>,
     agent: Option<String>,
@@ -721,32 +738,32 @@ pub fn memory_list(
 
 /// A memory you add, shared by every agent in the namespace.
 #[tauri::command]
-pub fn memory_add(s: State<'_, AppState>, ns: String, text: String, about: Option<String>) -> Result<crate::memory::Memory> {
+pub fn memory_add(s: Core<'_>, ns: String, text: String, about: Option<String>) -> Result<crate::memory::Memory> {
     ensure_ns(&s, &ns)?;
     Ok(crate::memory::remember(&s.db, &ns, None, &text, about.as_deref(), false)?.memory)
 }
 
 #[tauri::command]
-pub fn memory_edit(s: State<'_, AppState>, ns: String, id: String, text: String, about: Option<String>) -> Result<crate::memory::Memory> {
+pub fn memory_edit(s: Core<'_>, ns: String, id: String, text: String, about: Option<String>) -> Result<crate::memory::Memory> {
     ensure_ns(&s, &ns)?;
     crate::memory::edit(&s.db, &ns, crate::memory::Viewer::User, &id, &text, about.as_deref(), "user")
 }
 
 #[tauri::command]
-pub fn memory_delete(s: State<'_, AppState>, ns: String, id: String) -> Result<()> {
+pub fn memory_delete(s: Core<'_>, ns: String, id: String) -> Result<()> {
     ensure_ns(&s, &ns)?;
     crate::memory::forget(&s.db, &ns, crate::memory::Viewer::User, &id, "user")
 }
 
 #[tauri::command]
-pub fn agent_runs(s: State<'_, AppState>, ns: String, id: String, limit: Option<u32>) -> Result<Vec<AgentRun>> {
+pub fn agent_runs(s: Core<'_>, ns: String, id: String, limit: Option<u32>) -> Result<Vec<AgentRun>> {
     ensure_ns(&s, &ns)?;
     agent::runs(&s.db, &ns, &id, limit.unwrap_or(50))
 }
 
 /// A run's transcript after event `after` (0 for all of it).
 #[tauri::command]
-pub fn agent_events(s: State<'_, AppState>, ns: String, run_id: String, after: Option<i64>) -> Result<Vec<AgentEvent>> {
+pub fn agent_events(s: Core<'_>, ns: String, run_id: String, after: Option<i64>) -> Result<Vec<AgentEvent>> {
     ensure_ns(&s, &ns)?;
     agent::events(&s.db, &ns, &run_id, after.unwrap_or(0), 2000)
 }
@@ -756,19 +773,10 @@ pub fn agent_events(s: State<'_, AppState>, ns: String, run_id: String, after: O
 /// Open a shell for `pane` in a running sandbox. Output arrives as base64 on
 /// `term://data/<pane>`; `term://exit/<pane>` fires when the shell ends.
 #[tauri::command]
-pub async fn term_open<R: tauri::Runtime>(
-    app: tauri::AppHandle<R>,
-    s: State<'_, AppState>,
-    ns: String,
-    sandbox_id: String,
-    pane: String,
-    rows: u16,
-    cols: u16,
-) -> Result<()> {
+pub async fn term_open(s: Core<'_>, ns: String, sandbox_id: String, pane: String, rows: u16, cols: u16) -> Result<()> {
     use base64::Engine;
-    use tauri::Emitter;
     ensure_ns(&s, &ns)?;
-    let (data_app, exit_app) = (app.clone(), app);
+    let (data_to, exit_to) = (s.events.clone(), s.events.clone());
     let (data_event, exit_event) = (format!("term://data/{pane}"), format!("term://exit/{pane}"));
     s.terminals
         .open(
@@ -780,34 +788,34 @@ pub async fn term_open<R: tauri::Runtime>(
             rows,
             cols,
             move |bytes| {
-                let _ = data_app.emit(&data_event, base64::engine::general_purpose::STANDARD.encode(bytes));
+                data_to.emit(&data_event, base64::engine::general_purpose::STANDARD.encode(bytes));
             },
             move || {
-                let _ = exit_app.emit(&exit_event, ());
+                exit_to.emit(&exit_event, ());
             },
         )
         .await
 }
 
 #[tauri::command]
-pub async fn term_write(s: State<'_, AppState>, ns: String, pane: String, data: String) -> Result<()> {
+pub async fn term_write(s: Core<'_>, ns: String, pane: String, data: String) -> Result<()> {
     s.terminals.write(&ns, &pane, data.as_bytes()).await
 }
 
 #[tauri::command]
-pub async fn term_resize(s: State<'_, AppState>, ns: String, pane: String, rows: u16, cols: u16) -> Result<()> {
+pub async fn term_resize(s: Core<'_>, ns: String, pane: String, rows: u16, cols: u16) -> Result<()> {
     s.terminals.resize(&ns, &pane, rows, cols).await
 }
 
 #[tauri::command]
-pub async fn term_close(s: State<'_, AppState>, ns: String, pane: String) -> Result<bool> {
+pub async fn term_close(s: Core<'_>, ns: String, pane: String) -> Result<bool> {
     Ok(s.terminals.close(&ns, &pane).await)
 }
 
 // ---------- Port forwarding ----------
 
 #[tauri::command]
-pub async fn port_forward_open(s: State<'_, AppState>, ns: String, id: String, port: u16) -> Result<PortForward> {
+pub async fn port_forward_open(s: Core<'_>, ns: String, id: String, port: u16) -> Result<PortForward> {
     let rec = sandbox::get(&s.db, &ns, &id)?;
     if rec.status != "running" {
         return Err(KalypsoError::Invalid(format!("start {} before forwarding a port", rec.name)));
@@ -816,13 +824,13 @@ pub async fn port_forward_open(s: State<'_, AppState>, ns: String, id: String, p
 }
 
 #[tauri::command]
-pub fn port_forward_list(s: State<'_, AppState>, ns: String) -> Result<Vec<PortForward>> {
+pub fn port_forward_list(s: Core<'_>, ns: String) -> Result<Vec<PortForward>> {
     ensure_ns(&s, &ns)?;
     Ok(s.forwards.list(&ns))
 }
 
 #[tauri::command]
-pub fn port_forward_close(s: State<'_, AppState>, ns: String, id: String, port: u16) -> Result<bool> {
+pub fn port_forward_close(s: Core<'_>, ns: String, id: String, port: u16) -> Result<bool> {
     sandbox::get(&s.db, &ns, &id)?;
     Ok(s.forwards.close(&id, port))
 }
@@ -831,7 +839,7 @@ pub fn port_forward_close(s: State<'_, AppState>, ns: String, id: String, port: 
 
 /// kalypso's plans made between `since` and `until` (UTC "YYYY-MM-DD HH:MM:SS"; "" for open ends).
 #[tauri::command]
-pub fn plan_list(s: State<'_, AppState>, ns: String, since: String, until: String) -> Result<Vec<crate::task::Plan>> {
+pub fn plan_list(s: Core<'_>, ns: String, since: String, until: String) -> Result<Vec<crate::task::Plan>> {
     ensure_ns(&s, &ns)?;
     let mut plans = crate::task::plans_since(&s.db, &ns, if since.is_empty() { "0000" } else { &since })?;
     if !until.is_empty() {
@@ -842,13 +850,13 @@ pub fn plan_list(s: State<'_, AppState>, ns: String, since: String, until: Strin
 
 /// What the agent did for one task: its brief, tool calls, what it said and how it ended.
 #[tauri::command]
-pub fn task_activity(s: State<'_, AppState>, ns: String, id: String) -> Result<Vec<crate::agent::AgentEvent>> {
+pub fn task_activity(s: Core<'_>, ns: String, id: String) -> Result<Vec<crate::agent::AgentEvent>> {
     ensure_ns(&s, &ns)?;
     crate::task::activity(&s.db, &ns, &id, 200)
 }
 
 #[tauri::command]
-pub async fn task_retry(s: State<'_, AppState>, ns: String, id: String) -> Result<crate::task::Task> {
+pub async fn task_retry(s: Core<'_>, ns: String, id: String) -> Result<crate::task::Task> {
     ensure_ns(&s, &ns)?;
     let t = crate::task::retry(&s.db, &ns, &id, "you")?;
     s.db.audit(Some(&ns), "user", "task.retry", &t.title)?;
@@ -857,7 +865,7 @@ pub async fn task_retry(s: State<'_, AppState>, ns: String, id: String) -> Resul
 }
 
 #[tauri::command]
-pub async fn task_cancel(s: State<'_, AppState>, ns: String, id: String) -> Result<crate::task::Task> {
+pub async fn task_cancel(s: Core<'_>, ns: String, id: String) -> Result<crate::task::Task> {
     ensure_ns(&s, &ns)?;
     let before = crate::task::get(&s.db, &ns, &id)?;
     let t = crate::task::cancel(&s.db, &ns, &id, "you")?;
@@ -872,7 +880,7 @@ pub async fn task_cancel(s: State<'_, AppState>, ns: String, id: String) -> Resu
 
 /// Pass new instructions on to a plan's steps (#90). Returns how many running and waiting steps got them.
 #[tauri::command]
-pub async fn plan_steer(s: State<'_, AppState>, ns: String, id: String, text: String) -> Result<(u32, u32)> {
+pub async fn plan_steer(s: Core<'_>, ns: String, id: String, text: String) -> Result<(u32, u32)> {
     ensure_ns(&s, &ns)?;
     let reached = s.board.steer(&ns, &id, &text, "you").await?;
     s.db.audit(Some(&ns), "user", "plan.steer", &id)?;
@@ -881,7 +889,7 @@ pub async fn plan_steer(s: State<'_, AppState>, ns: String, id: String, text: St
 
 /// Stop a whole plan: cancel every step that hasn't finished (#90).
 #[tauri::command]
-pub async fn plan_stop(s: State<'_, AppState>, ns: String, id: String) -> Result<u32> {
+pub async fn plan_stop(s: Core<'_>, ns: String, id: String) -> Result<u32> {
     ensure_ns(&s, &ns)?;
     let n = s.board.stop_plan(&ns, &id, "you").await?;
     s.db.audit(Some(&ns), "user", "plan.stop", &id)?;
@@ -891,7 +899,7 @@ pub async fn plan_stop(s: State<'_, AppState>, ns: String, id: String) -> Result
 // The Board (#20). Every change wakes the agent the task belongs to, so queued work starts.
 
 #[tauri::command]
-pub fn task_list(s: State<'_, AppState>, ns: String) -> Result<Vec<crate::task::Task>> {
+pub fn task_list(s: Core<'_>, ns: String) -> Result<Vec<crate::task::Task>> {
     ensure_ns(&s, &ns)?;
     crate::task::list(&s.db, &ns)
 }
@@ -902,13 +910,13 @@ async fn after_task_change(s: &AppState, t: &crate::task::Task) {
 }
 
 #[tauri::command]
-pub async fn task_create(s: State<'_, AppState>, ns: String, task: crate::task::NewTask) -> Result<crate::task::Task> {
+pub async fn task_create(s: Core<'_>, ns: String, task: crate::task::NewTask) -> Result<crate::task::Task> {
     ensure_ns(&s, &ns)?;
     crate::ops::task_create(&s.db, &s.board, &ns, task).await
 }
 
 #[tauri::command]
-pub async fn task_update(s: State<'_, AppState>, ns: String, id: String, patch: crate::task::TaskPatch) -> Result<crate::task::Task> {
+pub async fn task_update(s: Core<'_>, ns: String, id: String, patch: crate::task::TaskPatch) -> Result<crate::task::Task> {
     ensure_ns(&s, &ns)?;
     let t = crate::task::update(&s.db, &ns, &id, patch)?;
     after_task_change(&s, &t).await;
@@ -916,14 +924,14 @@ pub async fn task_update(s: State<'_, AppState>, ns: String, id: String, patch: 
 }
 
 #[tauri::command]
-pub async fn task_move(s: State<'_, AppState>, ns: String, id: String, status: String) -> Result<crate::task::Task> {
+pub async fn task_move(s: Core<'_>, ns: String, id: String, status: String) -> Result<crate::task::Task> {
     ensure_ns(&s, &ns)?;
     crate::ops::task_move(&s.db, &s.board, &ns, &id, &status).await
 }
 
 /// Approve a task in review, or send it back with notes.
 #[tauri::command]
-pub async fn task_review(s: State<'_, AppState>, ns: String, id: String, approve: bool, note: String) -> Result<crate::task::Task> {
+pub async fn task_review(s: Core<'_>, ns: String, id: String, approve: bool, note: String) -> Result<crate::task::Task> {
     ensure_ns(&s, &ns)?;
     let t = crate::task::review(&s.db, &ns, &id, approve, &note)?;
     after_task_change(&s, &t).await;
@@ -931,7 +939,7 @@ pub async fn task_review(s: State<'_, AppState>, ns: String, id: String, approve
 }
 
 #[tauri::command]
-pub fn task_delete(s: State<'_, AppState>, ns: String, id: String) -> Result<()> {
+pub fn task_delete(s: Core<'_>, ns: String, id: String) -> Result<()> {
     ensure_ns(&s, &ns)?;
     crate::task::delete(&s.db, &ns, &id)?;
     s.board.changed(&ns);
@@ -941,30 +949,26 @@ pub fn task_delete(s: State<'_, AppState>, ns: String, id: String) -> Result<()>
 // Model providers: connect any AI provider and list its models.
 
 #[tauri::command]
-pub fn provider_list(s: State<'_, AppState>, ns: String) -> Result<Vec<crate::providers::ModelProvider>> {
+pub fn provider_list(s: Core<'_>, ns: String) -> Result<Vec<crate::providers::ModelProvider>> {
     ensure_ns(&s, &ns)?;
     crate::providers::list(&s.db, &s.vault, &ns)
 }
 
 #[tauri::command]
-pub fn provider_save(
-    s: State<'_, AppState>,
-    ns: String,
-    provider: crate::providers::ProviderInput,
-) -> Result<crate::providers::ModelProvider> {
+pub fn provider_save(s: Core<'_>, ns: String, provider: crate::providers::ProviderInput) -> Result<crate::providers::ModelProvider> {
     ensure_ns(&s, &ns)?;
     crate::providers::save(&s.db, &s.vault, &ns, provider)
 }
 
 #[tauri::command]
-pub fn provider_remove(s: State<'_, AppState>, ns: String, id: String) -> Result<()> {
+pub fn provider_remove(s: Core<'_>, ns: String, id: String) -> Result<()> {
     ensure_ns(&s, &ns)?;
     crate::providers::remove(&s.db, &s.vault, &ns, &id)
 }
 
 /// The provider's models, which also tests its key and address.
 #[tauri::command]
-pub async fn provider_models(s: State<'_, AppState>, ns: String, id: String) -> Result<Vec<String>> {
+pub async fn provider_models(s: Core<'_>, ns: String, id: String) -> Result<Vec<String>> {
     ensure_ns(&s, &ns)?;
     let http = reqwest::Client::builder()
         .connect_timeout(std::time::Duration::from_secs(10))
@@ -976,7 +980,7 @@ pub async fn provider_models(s: State<'_, AppState>, ns: String, id: String) -> 
 /// A file you attach in a chat: written into the agent's sandbox, which is started if needed.
 /// `data` is base64. Returns the file's path in the sandbox, for the message to point at.
 #[tauri::command]
-pub async fn agent_attach(s: State<'_, AppState>, ns: String, id: String, name: String, data: String) -> Result<String> {
+pub async fn agent_attach(s: Core<'_>, ns: String, id: String, name: String, data: String) -> Result<String> {
     use base64::Engine;
     ensure_ns(&s, &ns)?;
     let a = agent::get(&s.db, &ns, &id)?;
@@ -990,27 +994,27 @@ pub async fn agent_attach(s: State<'_, AppState>, ns: String, id: String, name: 
 // MCP servers (#25): tools for agents.
 
 #[tauri::command]
-pub fn mcp_list(s: State<'_, AppState>, ns: String) -> Result<Vec<crate::mcp::McpServer>> {
+pub fn mcp_list(s: Core<'_>, ns: String) -> Result<Vec<crate::mcp::McpServer>> {
     ensure_ns(&s, &ns)?;
     crate::mcp::list(&s.db, &ns)
 }
 
 /// Add or change a server. Agents pick it up from their next start.
 #[tauri::command]
-pub fn mcp_save(s: State<'_, AppState>, ns: String, server: crate::mcp::McpInput) -> Result<crate::mcp::McpServer> {
+pub fn mcp_save(s: Core<'_>, ns: String, server: crate::mcp::McpInput) -> Result<crate::mcp::McpServer> {
     ensure_ns(&s, &ns)?;
     crate::mcp::save(&s.db, &ns, server)
 }
 
 #[tauri::command]
-pub fn mcp_delete(s: State<'_, AppState>, ns: String, id: String) -> Result<()> {
+pub fn mcp_delete(s: Core<'_>, ns: String, id: String) -> Result<()> {
     ensure_ns(&s, &ns)?;
     crate::mcp::delete(&s.db, &ns, &id)
 }
 
 /// Give one agent an MCP server, or take it away.
 #[tauri::command]
-pub fn mcp_assign(s: State<'_, AppState>, ns: String, id: String, agent_id: String, on: bool) -> Result<crate::mcp::McpServer> {
+pub fn mcp_assign(s: Core<'_>, ns: String, id: String, agent_id: String, on: bool) -> Result<crate::mcp::McpServer> {
     ensure_ns(&s, &ns)?;
     crate::mcp::assign(&s.db, &ns, &id, &agent_id, on)
 }
@@ -1018,54 +1022,54 @@ pub fn mcp_assign(s: State<'_, AppState>, ns: String, id: String, agent_id: Stri
 // Skills (#24).
 
 #[tauri::command]
-pub fn skill_list(s: State<'_, AppState>, ns: String) -> Result<Vec<crate::skills::Skill>> {
+pub fn skill_list(s: Core<'_>, ns: String) -> Result<Vec<crate::skills::Skill>> {
     ensure_ns(&s, &ns)?;
     crate::skills::list(&s.db, &ns)
 }
 
 #[tauri::command]
-pub fn skill_save(s: State<'_, AppState>, ns: String, skill: crate::skills::SkillInput) -> Result<crate::skills::Skill> {
+pub fn skill_save(s: Core<'_>, ns: String, skill: crate::skills::SkillInput) -> Result<crate::skills::Skill> {
     ensure_ns(&s, &ns)?;
     crate::skills::save(&s.db, &ns, skill)
 }
 
 #[tauri::command]
-pub fn skill_delete(s: State<'_, AppState>, ns: String, id: String) -> Result<()> {
+pub fn skill_delete(s: Core<'_>, ns: String, id: String) -> Result<()> {
     ensure_ns(&s, &ns)?;
     crate::skills::delete(&s.db, &ns, &id)
 }
 
 /// Give one agent a skill, or take it away.
 #[tauri::command]
-pub fn skill_assign(s: State<'_, AppState>, ns: String, id: String, agent_id: String, on: bool) -> Result<crate::skills::Skill> {
+pub fn skill_assign(s: Core<'_>, ns: String, id: String, agent_id: String, on: bool) -> Result<crate::skills::Skill> {
     ensure_ns(&s, &ns)?;
     crate::skills::assign(&s.db, &ns, &id, &agent_id, on)
 }
 
 /// Give one agent a prompt (persona or instruction), or take it away.
 #[tauri::command]
-pub fn prompt_assign(s: State<'_, AppState>, ns: String, id: String, agent_id: String, on: bool) -> Result<()> {
+pub fn prompt_assign(s: Core<'_>, ns: String, id: String, agent_id: String, on: bool) -> Result<()> {
     ensure_ns(&s, &ns)?;
     crate::prompts::assign(&s.db, &ns, &id, &agent_id, on)
 }
 
 /// Start an agent's conversation afresh (a stuck or long history); earlier runs stay readable.
 #[tauri::command]
-pub async fn agent_new_conversation(s: State<'_, AppState>, ns: String, id: String) -> Result<AgentRecord> {
+pub async fn agent_new_conversation(s: Core<'_>, ns: String, id: String) -> Result<AgentRecord> {
     ensure_ns(&s, &ns)?;
     agent::new_conversation(&s.db, &s.rt, &s.agents, &ns, &id).await
 }
 
 /// The agent's current session (#128): how long it is, and how full the model's context was.
 #[tauri::command]
-pub fn agent_session(s: State<'_, AppState>, ns: String, id: String) -> Result<Option<agent::session::AgentSession>> {
+pub fn agent_session(s: Core<'_>, ns: String, id: String) -> Result<Option<agent::session::AgentSession>> {
     ensure_ns(&s, &ns)?;
     agent::session::info(&s.db, &ns, &id)
 }
 
 /// Start an agent on a new session that carries on from another agent's conversation.
 #[tauri::command]
-pub async fn agent_continue_from(s: State<'_, AppState>, ns: String, id: String, from: String) -> Result<AgentRecord> {
+pub async fn agent_continue_from(s: Core<'_>, ns: String, id: String, from: String) -> Result<AgentRecord> {
     ensure_ns(&s, &ns)?;
     agent::continue_from(&s.db, &s.rt, &s.agents, &ns, &id, &from).await
 }
@@ -1074,14 +1078,14 @@ pub async fn agent_continue_from(s: State<'_, AppState>, ns: String, id: String,
 
 /// What kalypso changed with `kx` since `since` (UTC; "" for all), oldest first.
 #[tauri::command]
-pub fn kx_changes(s: State<'_, AppState>, ns: String, since: String) -> Result<Vec<crate::kx_changes::KxChange>> {
+pub fn kx_changes(s: Core<'_>, ns: String, since: String) -> Result<Vec<crate::kx_changes::KxChange>> {
     ensure_ns(&s, &ns)?;
     crate::kx_changes::list(&s.db, &ns, &since)
 }
 
 /// Undo one of kalypso's changes, as the user.
 #[tauri::command]
-pub async fn kx_undo(s: State<'_, AppState>, ns: String, id: String) -> Result<crate::kx_changes::KxChange> {
+pub async fn kx_undo(s: Core<'_>, ns: String, id: String) -> Result<crate::kx_changes::KxChange> {
     ensure_ns(&s, &ns)?;
     let cx = crate::kx_changes::Ctx { db: &s.db, vault: &s.vault, rt: &s.rt, sup: &s.agents, board: &s.board };
     crate::kx_changes::undo(&cx, &ns, &id).await
@@ -1091,13 +1095,7 @@ pub async fn kx_undo(s: State<'_, AppState>, ns: String, id: String) -> Result<c
 
 /// `keys` over the last `minutes` minutes, in `points` buckets; the live minute follows on `metrics://tick`.
 #[tauri::command]
-pub fn metrics_query(
-    s: State<'_, AppState>,
-    ns: String,
-    keys: Vec<String>,
-    minutes: i64,
-    points: usize,
-) -> Result<crate::metrics::MetricsRange> {
+pub fn metrics_query(s: Core<'_>, ns: String, keys: Vec<String>, minutes: i64, points: usize) -> Result<crate::metrics::MetricsRange> {
     ensure_ns(&s, &ns)?;
     crate::metrics::query(&s.db, &ns, &keys, minutes, points)
 }
@@ -1106,14 +1104,14 @@ pub fn metrics_query(
 
 /// The namespace's cleanup rules (which are off) and the tokens each saved over `days` days.
 #[tauri::command]
-pub fn cleanup_report(s: State<'_, AppState>, ns: String, days: u32) -> Result<crate::gateway::cleanup::CleanupReport> {
+pub fn cleanup_report(s: Core<'_>, ns: String, days: u32) -> Result<crate::gateway::cleanup::CleanupReport> {
     ensure_ns(&s, &ns)?;
     crate::gateway::cleanup::report(&s.db, &ns, days.clamp(1, 90))
 }
 
 /// Turn cleanup rules off (or back on) for a namespace.
 #[tauri::command]
-pub fn cleanup_set(s: State<'_, AppState>, ns: String, off: Vec<String>) -> Result<()> {
+pub fn cleanup_set(s: Core<'_>, ns: String, off: Vec<String>) -> Result<()> {
     ensure_ns(&s, &ns)?;
     crate::gateway::cleanup::set_settings(&s.db, &ns, &crate::gateway::cleanup::CleanupSettings { off })?;
     s.db.audit(Some(&ns), "user", "cleanup.set", "tool output cleanup rules")
@@ -1122,14 +1120,14 @@ pub fn cleanup_set(s: State<'_, AppState>, ns: String, off: Vec<String>) -> Resu
 // ---------- Links (#23) ----------
 
 #[tauri::command]
-pub fn connection_list(s: State<'_, AppState>, ns: String) -> Result<Vec<crate::links::Link>> {
+pub fn connection_list(s: Core<'_>, ns: String) -> Result<Vec<crate::links::Link>> {
     ensure_ns(&s, &ns)?;
     crate::links::list(&s.db, &ns)
 }
 
 /// A new link, checked once right away.
 #[tauri::command]
-pub async fn connection_create(s: State<'_, AppState>, ns: String, link: crate::links::NewLink) -> Result<crate::links::Link> {
+pub async fn connection_create(s: Core<'_>, ns: String, link: crate::links::NewLink) -> Result<crate::links::Link> {
     ensure_ns(&s, &ns)?;
     let l = crate::links::create(&s.db, &ns, link)?;
     let c = crate::links::check(&s.db, &l).await;
@@ -1139,7 +1137,7 @@ pub async fn connection_create(s: State<'_, AppState>, ns: String, link: crate::
 
 /// Check a link now: reachability and round-trip time.
 #[tauri::command]
-pub async fn connection_test(s: State<'_, AppState>, ns: String, id: String) -> Result<crate::links::Link> {
+pub async fn connection_test(s: Core<'_>, ns: String, id: String) -> Result<crate::links::Link> {
     ensure_ns(&s, &ns)?;
     let l = crate::links::get(&s.db, &ns, &id)?;
     let c = crate::links::check(&s.db, &l).await;
@@ -1148,7 +1146,7 @@ pub async fn connection_test(s: State<'_, AppState>, ns: String, id: String) -> 
 }
 
 #[tauri::command]
-pub fn connection_delete(s: State<'_, AppState>, ns: String, id: String) -> Result<()> {
+pub fn connection_delete(s: Core<'_>, ns: String, id: String) -> Result<()> {
     ensure_ns(&s, &ns)?;
     crate::links::delete(&s.db, &ns, &id)
 }
@@ -1157,14 +1155,14 @@ pub fn connection_delete(s: State<'_, AppState>, ns: String, id: String) -> Resu
 
 /// Followed repositories, the last `days` days of commits, pull requests and a year of contributions.
 #[tauri::command]
-pub fn changes_overview(s: State<'_, AppState>, ns: String, days: u32) -> Result<crate::changes::Changes> {
+pub fn changes_overview(s: Core<'_>, ns: String, days: u32) -> Result<crate::changes::Changes> {
     ensure_ns(&s, &ns)?;
     crate::changes::overview(&s.db, &ns, days.clamp(1, 365))
 }
 
 /// Follow a repository with one of the namespace's GitHub or GitLab accounts, and read it now.
 #[tauri::command]
-pub async fn changes_follow(s: State<'_, AppState>, ns: String, repo: String, account_id: String) -> Result<crate::changes::Changes> {
+pub async fn changes_follow(s: Core<'_>, ns: String, repo: String, account_id: String) -> Result<crate::changes::Changes> {
     ensure_ns(&s, &ns)?;
     crate::changes::follow(&s.db, &ns, &repo, &account_id)?;
     crate::changes::sync_ns(&s.db, &s.vault, &s.github, &s.gitlab, &ns).await;
@@ -1172,14 +1170,14 @@ pub async fn changes_follow(s: State<'_, AppState>, ns: String, repo: String, ac
 }
 
 #[tauri::command]
-pub fn changes_unfollow(s: State<'_, AppState>, ns: String, repo: String) -> Result<()> {
+pub fn changes_unfollow(s: Core<'_>, ns: String, repo: String) -> Result<()> {
     ensure_ns(&s, &ns)?;
     crate::changes::unfollow(&s.db, &ns, &repo)
 }
 
 /// Read every followed repository from GitHub and GitLab now.
 #[tauri::command]
-pub async fn changes_sync(s: State<'_, AppState>, ns: String) -> Result<crate::changes::Changes> {
+pub async fn changes_sync(s: Core<'_>, ns: String) -> Result<crate::changes::Changes> {
     ensure_ns(&s, &ns)?;
     crate::changes::sync_ns(&s.db, &s.vault, &s.github, &s.gitlab, &ns).await;
     crate::changes::overview(&s.db, &ns, 14)
@@ -1187,19 +1185,14 @@ pub async fn changes_sync(s: State<'_, AppState>, ns: String) -> Result<crate::c
 
 /// A commit's files and diffs, fetched when it is opened.
 #[tauri::command]
-pub async fn changes_commit_files(
-    s: State<'_, AppState>,
-    ns: String,
-    repo: String,
-    sha: String,
-) -> Result<Vec<crate::changes::ChangedFile>> {
+pub async fn changes_commit_files(s: Core<'_>, ns: String, repo: String, sha: String) -> Result<Vec<crate::changes::ChangedFile>> {
     ensure_ns(&s, &ns)?;
     crate::changes::commit_files(&s.db, &s.vault, &s.github, &s.gitlab, &ns, &repo, &sha).await
 }
 
 /// Memories as a network for the Memory page's graph (#129).
 #[tauri::command]
-pub fn memory_graph(s: State<'_, AppState>, ns: String) -> Result<crate::memory::MemoryGraph> {
+pub fn memory_graph(s: Core<'_>, ns: String) -> Result<crate::memory::MemoryGraph> {
     ensure_ns(&s, &ns)?;
     crate::memory::graph(&s.db, &ns)
 }

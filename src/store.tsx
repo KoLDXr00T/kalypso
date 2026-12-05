@@ -1,3 +1,4 @@
+import { isLive } from "./backend";
 import { DEFAULT_PREFS, sanitizePrefs, type Prefs } from "./prefs";
 import { createContext, useCallback, useContext, useEffect, useLayoutEffect, useMemo, useReducer, type ReactNode } from "react";
 import * as mock from "./mock";
@@ -153,9 +154,9 @@ export const DEFAULT_APPEARANCE: Appearance = {
   size: "default",
 };
 
-/** In the desktop app, data comes from the core; the sample data is only for the browser preview. */
-const isLiveStore = () => typeof window !== "undefined" && "__TAURI_INTERNALS__" in window;
-const live = () => typeof window !== "undefined" && "__TAURI_INTERNALS__" in window;
+/** With a core (the desktop app or kalypso-server), data comes from it; the sample data is only for the browser preview. */
+const isLiveStore = isLive;
+const live = isLive;
 
 /** The desktop app has no accounts yet (#37): you are signed in as yourself, on this machine. */
 const localSession = (name = "You", email = ""): Session => ({ name, email, provider: "local", linked: [], since: "" });

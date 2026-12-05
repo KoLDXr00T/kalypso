@@ -1,0 +1,45 @@
+# KALYPSO in containers: kalypso-server (the core and its UI, in your browser) and a Docker
+# engine of its own for agent sandboxes, kept apart from this machine's containers.
+#
+#   docker compose up -d --build
+#   docker compose logs kalypso     # open the sign-in link it prints
+name: kalypso
+
+services:
+  kalypso:
+    build: .
+    image: kalypso-server:local
+    restart: unless-stopped
+    depends_on: [engine]
+    ports:
+      # This machine only. To reach it from elsewhere, put a TLS proxy in front.
+      - "127.0.0.1:8420:8420"
+    environment:
+      KALYPSO_PUBLIC_URL: http://localhost:8420
+      DOCKER_HOST: unix:///run/engine/docker.sock
+      # Sandboxes mount the gateway's socket from the data volume (see the engine below).
+      KALYPSO_GATEWAY_TRANSPORT: socket
+    volumes:
+      - data:/var/lib/kalypso
+      - engine-socket:/run/engine
+
+  # Docker in Docker. Sandboxes bind-mount KALYPSO's sockets by path, so the engine sees
+  # the data volume at the same path as kalypso does. Starting containers needs privileges.
+  engine:
+    image: docker.io/library/docker:29-dind
+    restart: unless-stopped
+    privileged: true
+    # The engine's socket only: no TCP port, so nothing else on the network can drive it.
+    command: ["dockerd", "--host=unix:///run/engine/docker.sock"]
+    environment:
+      # So `docker compose exec engine docker ps` shows the sandboxes.
+      DOCKER_HOST: unix:///run/engine/docker.sock
+    volumes:
+      - data:/var/lib/kalypso
+      - engine-socket:/run/engine
+      - engine-data:/var/lib/docker
+
+volumes:
+  data:
+  engine-socket:
+  engine-data:
