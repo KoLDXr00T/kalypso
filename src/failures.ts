@@ -18,6 +18,7 @@ export function explainFailure(text: string): Failure {
   if (has(/tool.?(calling|use|choice)[^.]*not supported|does not support tools|tools? (is|are) not supported/i)) {
     return { title: "This model can't use tools", detail, hint: "Agents work through tools (commands, files, KALYPSO). Pick another model from the same provider in the model picker, then try again.", go: { label: "Open Models", settings: "models" } };
   }
+  if (has(/^stuck:/i)) return { title: "It was stuck in a loop", detail, hint: "It sent the same call again and again, so KALYPSO paused it. Look at its last steps, then resume it or give it new instructions." };
   if (has(/budget|cap reached|answered 402/i)) return { title: "Stopped at the budget", detail, hint: "Raise the cap or wait for the next period.", go: { label: "Open Spend", view: "budget" } };
   if (has(/refused|answered 401|answered 403|no working key|api.?key|unauthori[sz]ed/i)) {
     return { title: "The model provider refused the key", detail, hint: "Check or replace the provider's key.", go: { label: "Open Models", settings: "models" } };

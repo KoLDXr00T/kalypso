@@ -1027,3 +1027,20 @@ pub fn metrics_query(
     ensure_ns(&s, &ns)?;
     crate::metrics::query(&s.db, &ns, &keys, minutes, points)
 }
+
+// ---------- Tool output cleanup (#131) ----------
+
+/// The namespace's cleanup rules (which are off) and the tokens each saved over `days` days.
+#[tauri::command]
+pub fn cleanup_report(s: State<'_, AppState>, ns: String, days: u32) -> Result<crate::gateway::cleanup::CleanupReport> {
+    ensure_ns(&s, &ns)?;
+    crate::gateway::cleanup::report(&s.db, &ns, days.clamp(1, 90))
+}
+
+/// Turn cleanup rules off (or back on) for a namespace.
+#[tauri::command]
+pub fn cleanup_set(s: State<'_, AppState>, ns: String, off: Vec<String>) -> Result<()> {
+    ensure_ns(&s, &ns)?;
+    crate::gateway::cleanup::set_settings(&s.db, &ns, &crate::gateway::cleanup::CleanupSettings { off })?;
+    s.db.audit(Some(&ns), "user", "cleanup.set", "tool output cleanup rules")
+}

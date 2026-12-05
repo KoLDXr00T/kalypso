@@ -36,8 +36,10 @@ use crate::vault::Vault;
 use pricing::Pricing;
 
 pub mod agents;
+pub mod cleanup;
 pub mod git;
 pub mod kx;
+pub mod loops;
 pub mod secrets;
 pub mod sessions;
 pub mod tasks;
@@ -357,6 +359,8 @@ pub struct Gateway {
     /// Closes what the app window holds open on a sandbox (port forwards, terminals) when
     /// kalypso stops or deletes it (`kx`, #146).
     sandbox_gone: OnceLock<SandboxGone>,
+    /// Agents sending the same tool call over and over (#131).
+    loops: loops::LoopGuard,
 }
 
 /// Called with (namespace, sandbox id) after a sandbox is stopped or deleted.
@@ -469,6 +473,7 @@ impl Gateway {
             agents: OnceLock::new(),
             board: OnceLock::new(),
             sandbox_gone: OnceLock::new(),
+            loops: Default::default(),
         })
     }
 
@@ -779,6 +784,17 @@ async fn policy_check(State(gw): State<Arc<Gateway>>, headers: HeaderMap, body: 
         Ok(c) => c,
         Err(e) => return err(StatusCode::BAD_REQUEST, &format!("expected a tool call: {e}")),
     };
+    // Stuck in a loop (#131): refuse, and pause the agents behind this key.
+    let raw: serde_json::Value = serde_json::from_slice(&body).unwrap_or_default();
+    if let Some(n) = gw.loops.see(&key_id, &raw) {
+        let why = loops::reason(&raw, n);
+        tracing::warn!(ns = %ns, source = %source, "{why}");
+        if let Some(sup) = gw.agents.get().cloned() {
+            let (ns, key_id, why) = (ns.clone(), key_id.clone(), why.clone());
+            tokio::spawn(async move { sup.pause_key(&ns, &key_id, &why).await });
+        }
+        return axum::Json(PolicyDecision { decision: "deny".into(), policy: None, reason: Some(why), warnings: vec![] }).into_response();
+    }
     match decide(&gw, &key_id, &ns, &source, &call, None).await {
         Ok(warnings) => axum::Json(PolicyDecision { decision: "allow".into(), policy: None, reason: None, warnings }).into_response(),
         Err(denied) => axum::Json(denied).into_response(),
@@ -1056,6 +1072,13 @@ async fn proxy(State(gw): State<Arc<Gateway>>, req: Request) -> Response {
             } else {
                 tracing::debug!(ns = %ns, to = %to, "budget downgrade waits for the next conversation");
             }
+        }
+        // Tool output cleanup (#131): tidy tool results before they reach the model.
+        let settings = cleanup::settings(&gw.db, &ns);
+        let saved = cleanup::clean_request(&mut json, &settings);
+        if saved.total() > 0 {
+            cleanup::record(&gw.db, &ns, &saved);
+            changed = true;
         }
         // Chat Completions streams only report usage when asked to.
         if stream && format == Format::OpenAi && rest.ends_with("chat/completions") {

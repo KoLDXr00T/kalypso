@@ -324,6 +324,7 @@ The gateway (§4.5) checks the applicable caps before forwarding each request; w
 - **Context:** besides files (uploaded into kalypso's sandbox), a message can carry the output of an open terminal pane, a Board task (title, status, description, result) or a long paste (over 2,000 characters), each shown as a chip. They are sent in the message as `<context kind label>` blocks after `Context attached by the user:`, so the agent sees exactly what was attached and the chips can be shown again from the transcript.
 - **Budget:** when the gateway pauses kalypso at the budget, the message box says why and links to Spend and Resume.
 - Compacting long conversations is part of #127.
+
 ### 4.17b Agent sessions (#128)
 - An agent's conversation belongs to KALYPSO, not its sandbox: tables `agent_sessions` and `agent_messages` (migration 0024) hold it in one provider-neutral shape (user, assistant with tool calls, tool results, and `checkpoint` summaries that stand for everything before them, for #127). Retention never prunes them; they go with the agent.
 - Runners (`runner/agent-sdk/session.mjs`) load the open session at start over `GET /_kalypso/sessions/{agent}` (the agent's own sandbox key only) and append each message with runner-given sequence numbers, so a retried append is harmless. The OpenAI-compatible runner rebuilds its chat messages from it. The Claude SDK runner resumes its own SDK session when it is the one KALYPSO last saw; otherwise (a new sandbox, another runtime or model was here) it starts fresh with KALYPSO's transcript in its system prompt. Local files are only a fallback for when KALYPSO can't be reached.
@@ -337,6 +338,21 @@ The gateway (§4.5) checks the applicable caps before forwarding each request; w
 - **Thresholds:** whichever comes first of a cost limit (clear from 100K tokens, summarize from 150K) and a share of the window (60%, 80%). They can be overridden with `KALYPSO_CLEAR_AT` / `KALYPSO_COMPACT_AT`.
 - **Visibility:** both steps show in the transcript as status lines with how much was cleared or summarized. KALYPSO's copy of the session keeps the full history.
 - **Claude agents** are never rewritten by KALYPSO: their SDK and the API manage the history, because editing earlier messages breaks the cache and the model's preserved reasoning. The runner only reports how full the context is (cached tokens included) and the window the SDK reports, so the agent page's meter works for every agent.
+
+### 4.17d Spending less per task (#131)
+- **Tool output cleanup** (`src-tauri/src/gateway/cleanup.rs`): before forwarding a model request, the gateway tidies **tool results only**, in Anthropic Messages and OpenAI Chat Completions requests alike, so it covers every runtime, including the Claude SDK's built-in tools. Rules:
+  - colour and cursor codes;
+  - progress redraws: a bare `\r` keeps the line's last frame, and `\r\n` endings are untouched;
+  - six or more identical non-blank lines in a row become one, with a count;
+  - base64 runs of 1,000+ characters become a placeholder;
+  - outputs over 40,000 characters keep the first and last 15,000.
+- **Cleanup guarantees:** every rule is deterministic, so cached prefixes survive. Results of file-reading tools are never changed. Each rule can be turned off per namespace (setting `cleanup.<ns>`, Spend page), and the characters saved per rule and day go to `cleanup_savings` (migration 0028).
+- **Loop guard** (`gateway/loops.rs`): the tool-call check counts identical calls per gateway key. On the sixth in a row, with nothing in between, the call is refused and the agents behind that key are paused with a `stuck:` reason. Deliberate waits (`kx agent wait`, `plan-wait`, `task-wait`, `sleep`) don't count.
+- **Already in place:**
+  - Claude models are refused on the OpenAI-compatible runtime, which has no prompt caching.
+  - A budget downgrade only applies when a new conversation starts.
+  - Effort is set per agent.
+- **Left for #138 (provider profiles):** cache keep-alive while waiting, provider cache hints, on-demand tool definitions, batch APIs and the per-request token breakdown.
 
 ### 4.18 Board (agent tracker)
 - **Tasks** are the unit of work given to one agent (`src-tauri/src/task.rs`, table `tasks`). A task moves `queued → running → review → done`, or ends `failed`. The master agent isn't given tasks; it works from Ask.

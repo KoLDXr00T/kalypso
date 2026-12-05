@@ -3,7 +3,8 @@ import { Plus, Trash2 } from "lucide-react";
 import { dailySeries, monthSpend, uid, useNamespaced, useStore, useToast } from "../store";
 import { api, errorMessage, isLive, onUsage, useBudgetOverview } from "../backend";
 import type { BudgetOverview } from "../bindings/BudgetOverview";
-import { Field, Modal, ModalActions, PageHead, PrimaryButton, usd, useErrors, StatusDot } from "../components/ui";
+import type { CleanupReport } from "../bindings/CleanupReport";
+import { Field, Modal, ModalActions, PageHead, PrimaryButton, usd, useErrors, StatusDot, Toggle } from "../components/ui";
 import "../styles/pages.css";
 import type { BudgetAction, BudgetPeriod, BudgetRule, UsageDay } from "../types";
 
@@ -264,6 +265,8 @@ export function Budget() {
         </div>
       </div>
 
+      {isLive() && <ToolCleanup ns={state.ns} />}
+
       {adding && (overview
         ? <AddLiveBudget overview={overview} onAdded={reload} onClose={() => setAdding(null)} />
         : <AddBudget seed={adding} onClose={() => setAdding(null)} />)}
@@ -387,5 +390,54 @@ function AddLiveBudget({ overview, onAdded, onClose }: { overview: BudgetOvervie
       )}
       <ModalActions onCancel={onClose} onConfirm={add} confirm="Add budget" />
     </Modal>
+  );
+}
+
+const CLEANUP_RULES: { id: string; label: string; what: string }[] = [
+  { id: "ansi", label: "Colour codes", what: "Terminal colour and cursor codes" },
+  { id: "redraw", label: "Progress redraws", what: "Spinners and progress bars keep only their last line" },
+  { id: "repeats", label: "Repeated lines", what: "Six or more identical lines in a row become one, with a count" },
+  { id: "blobs", label: "Encoded blobs", what: "Long base64 data becomes a placeholder with its size" },
+  { id: "cap", label: "Very long output", what: "Over 40,000 characters keeps the start and the end" },
+];
+
+/**
+ * Tool output cleanup (#131): what the gateway trims from tool results before they reach a model,
+ * and what that saved. File reads are never changed.
+ */
+function ToolCleanup({ ns }: { ns: string }) {
+  const toast = useToast();
+  const [report, setReport] = useState<CleanupReport | null>(null);
+  useEffect(() => { api.cleanupReport(ns, 30).then(setReport).catch(() => {}); }, [ns]);
+  if (!report) return null;
+  const total = report.saved.reduce((n, [, t]) => n + t, 0);
+  const toggle = (id: string, on: boolean) => {
+    const off = on ? report.off.filter((r) => r !== id) : [...report.off, id];
+    api.cleanupSet(ns, off).then(() => setReport({ ...report, off })).catch((e) => toast(errorMessage(e), "err"));
+  };
+  const fmt = (n: number) => (n >= 1000 ? `${(n / 1000).toFixed(n >= 10000 ? 0 : 1)}k` : String(n));
+  return (
+    <div className="card" style={{ marginTop: 16 }}>
+      <div className="card-head">
+        <span className="card-title">Tool output cleanup</span>
+        <span className="spacer" />
+        <span className="faint small">{total ? `About ${fmt(total)} tokens saved in the last 30 days` : "Nothing trimmed yet"}</span>
+      </div>
+      <p className="faint small" style={{ margin: "4px 0 10px" }}>KALYPSO trims noise from tool results before they reach the model, the same way every time so prompt caching keeps working. Files an agent reads are never changed.</p>
+      {CLEANUP_RULES.map((r) => {
+        const saved = report.saved.find(([id]) => id === r.id)?.[1] ?? 0;
+        const on = !report.off.includes(r.id);
+        return (
+          <div key={r.id} className="row" style={{ gap: 12, padding: "8px 0", borderTop: "1px solid var(--line)" }}>
+            <div style={{ flex: 1, minWidth: 0 }}>
+              <div style={{ fontWeight: 500 }}>{r.label}</div>
+              <div className="faint small">{r.what}</div>
+            </div>
+            <span className="faint small mono">{saved ? `${fmt(saved)} tokens` : ""}</span>
+            <Toggle on={on} onChange={(v) => toggle(r.id, v)} label={r.label} />
+          </div>
+        );
+      })}
+    </div>
   );
 }

@@ -65,6 +65,7 @@ import type { Agent, Namespace, Policy, Sandbox, Secret } from "./types";
 import type { AgentSession } from "./bindings/AgentSession";
 import type { MetricsRange } from "./bindings/MetricsRange";
 import type { MetricsTick } from "./bindings/MetricsTick";
+import type { CleanupReport } from "./bindings/CleanupReport";
 
 // Calls into the Rust core (src-tauri/src/ipc.rs). In a plain browser
 // (`npm run dev`) there is no core, and the app runs on mock data instead.
@@ -195,6 +196,8 @@ export const api = {
   agentEvents: (ns: string, runId: string, after = 0) => invoke<AgentEvent[]>("agent_events", { ns, runId, after }),
   usageSummary: (ns: string | null, days: number) => invoke<UsageSummary>("usage_summary", { ns, days }),
   metricsQuery: (ns: string, keys: string[], minutes: number, points: number) => invoke<MetricsRange>("metrics_query", { ns, keys, minutes, points }),
+  cleanupReport: (ns: string, days: number) => invoke<CleanupReport>("cleanup_report", { ns, days }),
+  cleanupSet: (ns: string, off: string[]) => invoke<void>("cleanup_set", { ns, off }),
   sandboxProviders: () => invoke<ProviderInfo[]>("sandbox_providers"),
   sandboxList: (ns: string) => invoke<SandboxRecord[]>("sandbox_list", { ns }),
   sandboxCreate: (ns: string, spec: NewSandbox) => invoke<SandboxRecord>("sandbox_create", { ns, spec }),

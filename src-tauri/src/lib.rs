@@ -144,6 +144,8 @@ pub fn register<R: tauri::Runtime>(builder: tauri::Builder<R>) -> tauri::Builder
         ipc::kx_changes,
         ipc::kx_undo,
         ipc::metrics_query,
+        ipc::cleanup_report,
+        ipc::cleanup_set,
         ipc::provider_list,
         ipc::provider_save,
         ipc::provider_remove,

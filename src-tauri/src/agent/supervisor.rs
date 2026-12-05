@@ -436,6 +436,24 @@ impl Supervisor {
     /// The gateway refused a request for budget: pause every running agent in that key's sandbox,
     /// or, for a namespace-wide limit, every running agent in the namespace (#160), so none keeps
     /// running tools while the others wait.
+    /// Pause the running agents in the sandbox behind a gateway key, saying why (a stuck loop, #131).
+    pub async fn pause_key(&self, ns: &str, key_id: &str, reason: &str) {
+        let sandbox: Option<String> = self
+            .db
+            .with(|c| Ok(c.query_row("SELECT sandbox_id FROM gateway_keys WHERE id = ?1", [key_id], |r| r.get(0)).optional()?))
+            .ok()
+            .flatten()
+            .flatten();
+        let Some(sandbox) = sandbox else { return };
+        for a in super::in_sandbox(&self.db, &sandbox).unwrap_or_default() {
+            if a.ns == ns && a.status == "running" && self.is_live(&a.id) {
+                if let Err(e) = self.pause(ns, &a.id, reason).await {
+                    tracing::warn!(error = %e, agent = %a.name, "could not pause a stuck agent");
+                }
+            }
+        }
+    }
+
     pub async fn on_budget_block(&self, ns: &str, key_id: &str, reason: &str, namespace: bool) {
         if namespace {
             for a in super::list(&self.db, ns).unwrap_or_default() {
