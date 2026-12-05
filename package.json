@@ -2,7 +2,7 @@
   "name": "kalypso",
   "private": true,
   "license": "MIT",
-  "version": "0.2.2-beta.rc.1",
+  "version": "0.3.0-beta",
   "type": "module",
   "scripts": {
     "dev": "vite",
