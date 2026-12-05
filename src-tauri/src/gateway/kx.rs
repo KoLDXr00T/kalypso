@@ -1333,6 +1333,18 @@ mod parity {
         ("port_forward_open", "ports on the user's machine"),
         ("port_forward_list", "ports on the user's machine"),
         ("port_forward_close", "ports on the user's machine"),
+        ("metrics_query", "the live charts on Analytics; kalypso reads spend with kx insight spend"),
+        ("cleanup_report", "tool output cleanup is set by the user on Spend"),
+        ("cleanup_set", "tool output cleanup is set by the user on Spend"),
+        ("connection_list", "links are the user's: they decide which agents may talk"),
+        ("connection_create", "links are the user's: they decide which agents may talk"),
+        ("connection_test", "links are the user's: they decide which agents may talk"),
+        ("connection_delete", "links are the user's: they decide which agents may talk"),
+        ("changes_overview", "shown to the user; agents use gh-api in their own repository"),
+        ("changes_follow", "which repositories are followed is the user's"),
+        ("changes_unfollow", "which repositories are followed is the user's"),
+        ("changes_sync", "shown to the user; agents use gh-api in their own repository"),
+        ("changes_commit_files", "shown to the user; agents use gh-api in their own repository"),
     ];
 
     #[test]

@@ -50,14 +50,28 @@ mod tests {
         let task = crate::task::create(
             &db,
             "lab",
-            crate::task::NewTask { agent_id: l.id.clone(), title: "Lab work".into(), description: None, priority: None, verify: None, max_attempts: None },
+            crate::task::NewTask {
+                agent_id: l.id.clone(),
+                title: "Lab work".into(),
+                description: None,
+                priority: None,
+                verify: None,
+                max_attempts: None,
+            },
         )
         .unwrap();
-        let memory = crate::prompts::remember(&db, "lab", "Lab facts stay in lab.", "you").unwrap();
+        let memory = crate::memory::remember(&db, "lab", None, "Lab facts stay in lab.", None, false).unwrap().memory;
         let prompt = crate::prompts::save(
             &db,
             "work",
-            crate::prompts::PromptInput { id: None, name: "Style".into(), kind: "instruction".into(), description: String::new(), content: "Be brief.".into(), agents: vec![] },
+            crate::prompts::PromptInput {
+                id: None,
+                name: "Style".into(),
+                kind: "instruction".into(),
+                description: String::new(),
+                content: "Be brief.".into(),
+                agents: vec![],
+            },
         )
         .unwrap();
         let lab = Lab { agent: l.id, work_agent: w.id, secret: secret.id, task: task.id, memory: memory.id, work_prompt: prompt.id };
@@ -80,9 +94,11 @@ mod tests {
         assert!(crate::sandbox::get(&db, "work", "sb-l").is_err());
         assert!(crate::task::get(&db, "work", &lab.task).is_err());
         assert!(crate::task::delete(&db, "work", &lab.task).is_err());
-        assert!(crate::prompts::forget(&db, "work", &lab.memory, "user").is_err());
-        assert!(crate::prompts::edit_memory(&db, "work", &lab.memory, "changed").is_err());
-        assert!(crate::prompts::memories(&db, "work").unwrap().is_empty());
+        let user = crate::memory::Viewer::User;
+        assert!(crate::memory::forget(&db, "work", user, &lab.memory, "user").is_err());
+        assert!(crate::memory::edit(&db, "work", user, &lab.memory, "changed", None, "user").is_err());
+        assert!(crate::memory::list(&db, "work", user, None, None).unwrap().is_empty());
+        assert!(crate::memory::recall(&db, "work", user, "lab facts", 5).unwrap().is_empty());
         let patch = crate::agent::AgentPatch { role: Some("taken over".into()), ..Default::default() };
         assert!(crate::agent::update(&db, "work", &lab.agent, patch).is_err());
         // Still there, unchanged, in lab.
@@ -101,7 +117,14 @@ mod tests {
         let grant = crate::agent::AgentPatch { secrets: Some(vec![lab.secret.clone()]), ..Default::default() };
         assert!(crate::agent::update(&db, "work", &lab.work_agent, grant).is_err(), "secret from lab");
         // A task for another namespace's agent.
-        let new = crate::task::NewTask { agent_id: lab.agent.clone(), title: "x".into(), description: None, priority: None, verify: None, max_attempts: None };
+        let new = crate::task::NewTask {
+            agent_id: lab.agent.clone(),
+            title: "x".into(),
+            description: None,
+            priority: None,
+            verify: None,
+            max_attempts: None,
+        };
         assert!(crate::task::create(&db, "work", new).is_err(), "task for lab's agent");
         // A prompt, skill or MCP server given to another namespace's agent.
         assert!(crate::prompts::assign(&db, "work", &lab.work_prompt, &lab.agent, true).is_err(), "prompt to lab's agent");
@@ -152,7 +175,13 @@ mod tests {
         .unwrap();
         assert!(crate::mcp::assign(&db, "work", &server.id, &lab.agent, true).is_err(), "MCP server to lab's agent");
         // A budget cap on another namespace's sandbox.
-        let cap = crate::budget::NewBudgetRule { target: "sandbox:sb-l".into(), period: "day".into(), cap: 1_000_000, action: "pause".into(), downgrade_to: None };
+        let cap = crate::budget::NewBudgetRule {
+            target: "sandbox:sb-l".into(),
+            period: "day".into(),
+            cap: 1_000_000,
+            action: "pause".into(),
+            downgrade_to: None,
+        };
         assert!(crate::budget::create_rule(&db, "work", cap).is_err(), "cap on lab's sandbox");
         // A conversation carried on from another namespace's agent.
         assert!(crate::agent::session::continue_from(&db, "work", &lab.work_agent, &lab.agent).is_err(), "session from lab");
