@@ -11,7 +11,6 @@ import { NeuralWeb, Spider } from "./components/Ambient";
 import { CommandPalette } from "./components/CommandPalette";
 import { Sidebar, TopNav } from "./components/Sidebar";
 import { VoiceWelcome, WelcomeBack } from "./components/VoiceWelcome";
-import { Intro } from "./components/Intro";
 import { Topbar } from "./components/Topbar";
 import { PageBoundary, ShortcutsSheet, Toasts } from "./components/ui";
 import { useNamespaced, useStore, useToast } from "./store";
@@ -233,7 +232,6 @@ export function App() {
           </main>
           {toolsSeen.current && <ToolsLayer />}
           <VoiceWelcome />
-          <Intro />
           <WelcomeBack />
           <footer className="statusbar">
             {core ? (
