@@ -1,6 +1,6 @@
 import { GitLabAccounts } from "./GitLabAccounts";
 import { GitHubAccounts } from "./GitHubAccounts";
-import { replayWelcome } from "../components/VoiceWelcome";
+import { greetingOn, replayWelcome, setGreeting } from "../components/VoiceWelcome";
 import { checkForUpdates } from "../components/UpdateNotice";
 import { openSetup } from "./Setup";
 import { useCallback, useEffect, useState } from "react";
@@ -110,6 +110,9 @@ function Preferences() {
         <Setting title="Voice welcome" desc="A 36-second spoken tour of where things are. It plays once on first start.">
           <button className="btn sm" onClick={replayWelcome}>Play again</button>
         </Setting>
+        <Setting title="Greeting on start" desc="“Welcome back, darling”, once, each time KALYPSO opens.">
+          <GreetingToggle />
+        </Setting>
         <Setting title="Reduce motion" desc="Turns off animations and transitions. Also follows your system setting.">
           <Toggle on={p.reduceMotion} onChange={(v) => set({ reduceMotion: v })} label="Reduce motion" />
         </Setting>
@@ -189,6 +192,11 @@ function Preferences() {
       </Group>
     </>
   );
+}
+
+function GreetingToggle() {
+  const [on, setOn] = useState(greetingOn);
+  return <Toggle on={on} onChange={() => { setGreeting(!on); setOn(!on); }} label="Greeting on start" />;
 }
 
 function Group({ title, children }: { title: string; children: React.ReactNode }) {

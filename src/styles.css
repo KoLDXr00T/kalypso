@@ -774,3 +774,42 @@ button.repo-row:hover, button.repo-row:focus-visible { background: var(--hover);
 @keyframes vw-in { from { opacity: 0; transform: translateY(8px); } }
 @keyframes vw-breathe { 50% { transform: scale(1.08); } }
 @media (prefers-reduced-motion: reduce) { .voice-welcome, .voice-welcome-orb.on { animation: none; } }
+
+/* First-start intro: neon wireframe on black, scanlines, a short glitch, the name decoding. */
+.intro { --neon: #4ff3ff; --neon-2: #ff3d8b; position: fixed; inset: 0; z-index: 100; display: grid; grid-template-rows: 1fr auto; justify-items: center; align-items: center; padding: 6vh 24px 9vh; background: #05060a; color: #e9fbff; overflow: hidden; transition: opacity .5s ease, filter .5s ease; }
+.intro.stage-out { opacity: 0; filter: blur(6px) brightness(1.6); pointer-events: none; }
+.intro-grid { position: absolute; inset: -50% -10% 0; background-image: linear-gradient(rgb(79 243 255 / .07) 1px, transparent 1px), linear-gradient(90deg, rgb(79 243 255 / .07) 1px, transparent 1px); background-size: 44px 44px; transform: perspective(600px) rotateX(62deg) translateY(30%); transform-origin: 50% 100%; mask-image: linear-gradient(to top, #000 10%, transparent 70%); animation: intro-grid 6s linear infinite; }
+.intro-scan { position: absolute; inset: 0; pointer-events: none; background: repeating-linear-gradient(to bottom, rgb(255 255 255 / .035) 0 1px, transparent 1px 3px); mix-blend-mode: overlay; }
+.intro-art { position: relative; height: min(58vh, 560px); aspect-ratio: 790 / 1090; }
+.intro-art svg { width: 100%; height: 100%; overflow: visible; }
+.intro-art path { stroke: var(--neon) !important; stroke-width: 1.3; stroke-dasharray: 1 1; stroke-dashoffset: 1; filter: drop-shadow(0 0 3px rgb(79 243 255 / .55)); animation: intro-draw 2.7s cubic-bezier(.45, .05, .25, 1) .2s forwards; }
+.intro-art circle { fill: var(--neon-2) !important; opacity: 0; transform-box: fill-box; transform-origin: center; animation: intro-node .5s cubic-bezier(.2, 1.6, .4, 1) forwards; animation-delay: calc(2.1s + var(--i, 0) * 16ms); }
+.intro.stage-name .intro-art, .intro.stage-ready .intro-art { animation: intro-glitch .55s steps(2, end) 1; }
+.intro-copy { position: relative; display: grid; justify-items: center; gap: 10px; min-height: 150px; }
+.intro-name { position: relative; margin: 0; font: 700 clamp(30px, 5vw, 52px)/1 ui-monospace, SFMono-Regular, Menlo, monospace; letter-spacing: .42em; padding-left: .42em; }
+.intro-name::before, .intro-name::after { content: attr(data-text); position: absolute; inset: 0; padding-left: .42em; opacity: .7; mix-blend-mode: screen; }
+.intro-name::before { color: var(--neon); transform: translate(-2px, 0); animation: intro-split 2.4s steps(1) infinite; }
+.intro-name::after { color: var(--neon-2); transform: translate(2px, 0); animation: intro-split 2.4s steps(1) .3s infinite reverse; }
+.intro-sub { margin: 0; font: 500 12px/1.4 ui-monospace, SFMono-Regular, Menlo, monospace; letter-spacing: .3em; text-transform: uppercase; color: rgb(233 251 255 / .55); opacity: 0; transition: opacity .6s .2s; }
+.intro-enter { margin-top: 14px; padding: 11px 34px; background: transparent; color: var(--neon); border: 1px solid var(--neon); border-radius: 2px; font: 600 12px/1 ui-monospace, SFMono-Regular, Menlo, monospace; letter-spacing: .4em; text-transform: uppercase; cursor: pointer; opacity: 0; transform: translateY(6px); transition: opacity .5s, transform .5s, background .2s, color .2s; clip-path: polygon(0 0, calc(100% - 10px) 0, 100% 10px, 100% 100%, 10px 100%, 0 calc(100% - 10px)); }
+.intro-enter span { padding-left: .4em; }
+.intro-enter:hover, .intro-enter:focus-visible { background: var(--neon); color: #05060a; outline: none; }
+.intro.stage-name .intro-sub, .intro.stage-ready .intro-sub { opacity: 1; }
+.intro.stage-ready .intro-enter { opacity: 1; transform: none; }
+.intro-skip { position: absolute; top: 18px; right: 20px; background: none; border: 0; color: rgb(233 251 255 / .45); font: 500 11px/1 ui-monospace, SFMono-Regular, Menlo, monospace; letter-spacing: .2em; text-transform: uppercase; cursor: pointer; padding: 8px; }
+.intro-skip:hover { color: #fff; }
+.intro.still *, .intro.still *::before, .intro.still *::after { animation: none !important; transition: none !important; }
+.intro.still .intro-art path { stroke-dashoffset: 0; }
+.intro.still .intro-art circle, .intro.still .intro-sub, .intro.still .intro-enter { opacity: 1; transform: none; }
+@keyframes intro-draw { to { stroke-dashoffset: 0; } }
+@keyframes intro-node { from { opacity: 0; transform: scale(0); } to { opacity: 1; transform: scale(1); } }
+@keyframes intro-grid { to { background-position: 0 44px; } }
+@keyframes intro-glitch {
+  0% { transform: translate(0); clip-path: inset(0 0 0 0); }
+  20% { transform: translate(-6px, 2px); clip-path: inset(12% 0 58% 0); filter: hue-rotate(90deg); }
+  40% { transform: translate(5px, -1px); clip-path: inset(48% 0 22% 0); }
+  60% { transform: translate(-3px, 0); clip-path: inset(70% 0 8% 0); filter: hue-rotate(-60deg); }
+  80% { transform: translate(2px, 1px); clip-path: inset(30% 0 40% 0); }
+  100% { transform: none; clip-path: inset(0); filter: none; }
+}
+@keyframes intro-split { 0%, 92% { transform: translate(-2px, 0); } 94% { transform: translate(-6px, 1px); } 97% { transform: translate(3px, -1px); } }
