@@ -154,6 +154,9 @@ export function assemble() {
         if (t.id) call.id = t.id;
         if (t.function?.name) call.function.name += t.function.name;
         if (t.function?.arguments) call.function.arguments += t.function.arguments;
+        // Gemini signs its reasoning on each tool call; the signature must go back unchanged, or
+        // the next turn starts its thinking over (#138).
+        if (t.extra_content) call.extra_content = t.extra_content;
       }
     },
     done() {
