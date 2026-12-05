@@ -4,6 +4,8 @@ import ogg from "../assets/welcome/welcome.ogg";
 import wav from "../assets/welcome/welcome.wav";
 import backOgg from "../assets/welcome/back.ogg";
 import backWav from "../assets/welcome/back.wav";
+import askOgg from "../assets/welcome/ask.ogg";
+import askWav from "../assets/welcome/ask.wav";
 import cues from "../assets/welcome/welcome.json";
 import { useStore } from "../store";
 import type { ViewId } from "../types";
@@ -21,13 +23,18 @@ export const replayWelcome = () => window.dispatchEvent(new Event("kalypso:welco
 const firstStart = () => {
   try { return localStorage.getItem(SEEN) !== "done"; } catch { return false; }
 };
-const NAMES: Record<string, string> = { chat: "Ask", agents: "Crew", policies: "Rules", secrets: "Vault", budget: "Spend", registry: "Toolkit" };
+const NAMES: Record<string, string> = { chat: "Ask", agents: "Crew", tracker: "Board", policies: "Rules", secrets: "Vault", budget: "Spend", memory: "Memory", registry: "Toolkit" };
+const ASK = "Hi, I'm Kalypso. Would you like a quick tour of the app, or would you rather skip it for now?";
 
 type Cue = { at: number; end: number; view: string | null; text: string };
 
 export function VoiceWelcome() {
   const { state, dispatch } = useStore();
   const [open, setOpen] = useState(firstStart);
+  // First start asks before touring; from Settings the tour just plays.
+  const [asking, setAsking] = useState(firstStart);
+  const [askPlaying, setAskPlaying] = useState(false);
+  const askAudio = useRef<HTMLAudioElement | null>(null);
   const [playing, setPlaying] = useState(false);
   const [line, setLine] = useState<Cue | null>(null);
   const [beat, setBeat] = useState(0);
@@ -84,6 +91,7 @@ export function VoiceWelcome() {
   useEffect(() => {
     const again = () => {
       home.current = state.view;
+      setAsking(false);
       setOpen(true);
       setLine(null);
       if (audio.current) audio.current.currentTime = 0;
@@ -93,8 +101,18 @@ export function VoiceWelcome() {
     return () => window.removeEventListener("kalypso:welcome", again);
   }, [state.view]);
 
-  // First start: begin straight away.
-  useEffect(() => { if (open) start(); }, []);
+  // First start: she asks whether you'd like the tour (if the webview allows sound yet).
+  useEffect(() => {
+    if (!open || !asking) return;
+    const a = new Audio();
+    a.src = a.canPlayType("audio/ogg; codecs=opus") ? askOgg : askWav;
+    a.onplay = () => setAskPlaying(true);
+    a.onpause = a.onended = () => setAskPlaying(false);
+    askAudio.current = a;
+    a.play().catch(() => {});
+    return () => a.pause();
+  }, []);
+  const takeTour = () => { askAudio.current?.pause(); setAsking(false); start(); };
 
   useEffect(() => {
     if (!open) return;
@@ -145,15 +163,21 @@ export function VoiceWelcome() {
       </audio>
       {open && (
         <div className={`voice-tour ${line?.view ? "on-page" : "greeting"}`} role="dialog" aria-label="A spoken tour of KALYPSO">
-          <button className="btn ghost sm voice-tour-skip" onClick={close}><X size={13} /> Skip tour</button>
-          <button className="voice-tour-orb" onClick={() => (playing ? audio.current?.pause() : start())} aria-label={playing ? "Pause the tour" : "Play the tour"}>
-            <Orb size={220} active={playing} beat={beat} pulse={at} />
+          {!asking && <button className="btn ghost sm voice-tour-skip" onClick={close}><X size={13} /> Skip tour</button>}
+          <button className="voice-tour-orb" onClick={() => (asking ? takeTour() : playing ? audio.current?.pause() : start())} aria-label={asking ? "Take the tour" : playing ? "Pause the tour" : "Play the tour"}>
+            <Orb size={220} active={playing || askPlaying} beat={beat} pulse={at} />
           </button>
           <div className="voice-tour-caption" aria-live="polite">
             <p className="voice-tour-step">
-              {line?.view ? `${NAMES[line.view] ?? ""} · ${at + 1} of ${cues.length}` : blocked ? "Click anywhere to hear her" : "Welcome"}
+              {line?.view ? `${NAMES[line.view] ?? ""} · ${at + 1} of ${cues.length}` : blocked && !asking ? "Click anywhere to hear her" : "Welcome"}
             </p>
-            <p className="voice-tour-line">{line?.text ?? "Welcome to KALYPSO."}</p>
+            <p className="voice-tour-line">{asking ? ASK : line?.text ?? "Welcome to KALYPSO."}</p>
+            {asking && (
+              <div className="row" style={{ gap: 8, marginTop: 8 }}>
+                <button className="btn primary" autoFocus onClick={takeTour}><Play size={13} /> Take the tour</button>
+                <button className="btn ghost" onClick={close}>Skip for now</button>
+              </div>
+            )}
             {line && !playing && <button className="btn sm" onClick={start}><Play size={12} /> Resume</button>}
             {playing && line?.view && <button className="btn ghost sm" onClick={() => audio.current?.pause()}><Pause size={12} /> Pause</button>}
           </div>

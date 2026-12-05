@@ -771,7 +771,7 @@ button.repo-row:hover, button.repo-row:focus-visible { background: var(--hover);
 .voice-tour.greeting { background: color-mix(in srgb, var(--bg) 50%, transparent); backdrop-filter: blur(14px); -webkit-backdrop-filter: blur(14px); pointer-events: auto; }
 .voice-tour.on-page { background: transparent; backdrop-filter: none; -webkit-backdrop-filter: none; }
 .voice-tour-orb { position: fixed; left: 50%; top: 50%; width: 220px; height: 220px; margin: -150px 0 0 -110px; background: none; border: 0; padding: 0; cursor: pointer; border-radius: 50%; transition: transform .8s cubic-bezier(.22, 1, .36, 1); }
-.voice-tour.on-page .voice-tour-orb { transform: translateY(calc(50vh - 210px)) scale(.4); }
+.voice-tour.on-page .voice-tour-orb { transform: translateY(calc(50vh - 112px)) scale(.4); }
 .voice-tour-orb:focus-visible { outline: 2px solid var(--accent-hi); outline-offset: 6px; }
 .voice-tour-caption { position: fixed; left: 50%; top: 50%; width: min(520px, calc(100vw - 48px)); margin-left: max(-260px, calc(-50vw + 24px)); margin-top: 96px; display: grid; justify-items: center; gap: 8px; text-align: center; transition: opacity .4s ease; }
 .voice-tour.on-page .voice-tour-caption { top: auto; bottom: 30px; margin-top: 0; gap: 4px; }

@@ -1,50 +1,62 @@
 [
  {
   "at": 0.3,
-  "end": 1.71,
+  "end": 2.97,
   "view": null,
-  "text": "Welcome to KALYPSO."
+  "text": "Welcome to KALYPSO. Let me show you around."
  },
  {
-  "at": 2.21,
-  "end": 6.6,
+  "at": 3.47,
+  "end": 9.95,
   "view": "chat",
-  "text": "Start in Ask. Tell me what you need, and I'll plan the work and hand it to your crew."
+  "text": "This is Ask. Tell me what you need in plain words, and I'll plan the work, start the right agents, and report back."
  },
  {
-  "at": 7.1,
-  "end": 10.75,
+  "at": 10.45,
+  "end": 16.89,
   "view": "agents",
-  "text": "Your crew lives here. Each agent works in its own sandbox."
+  "text": "Here's your crew. Every agent runs in its own sandbox, so nothing touches your machine unless you allow it."
  },
  {
-  "at": 11.25,
-  "end": 14.19,
+  "at": 17.39,
+  "end": 21.94,
+  "view": "tracker",
+  "text": "The Board shows the work as tasks. A task is only done when its check passes."
+ },
+ {
+  "at": 22.44,
+  "end": 28.84,
   "view": "policies",
-  "text": "Rules check every tool call, in plain language."
+  "text": "Rules are checked on every tool call. Write them in plain language, and risky calls wait for your approval."
  },
  {
-  "at": 14.69,
-  "end": 18.34,
+  "at": 29.34,
+  "end": 35.1,
   "view": "secrets",
-  "text": "The Vault keeps your keys. Agents only ever see stand-ins."
+  "text": "The Vault keeps your keys encrypted. Agents only ever see stand-ins, never the real thing."
  },
  {
-  "at": 18.84,
-  "end": 21.42,
+  "at": 35.6,
+  "end": 39.57,
   "view": "budget",
-  "text": "Spend shows every token, with a hard cap."
+  "text": "Spend meters every token, with hard caps, so nothing runs away."
  },
  {
-  "at": 21.92,
-  "end": 24.95,
+  "at": 40.07,
+  "end": 44.72,
+  "view": "memory",
+  "text": "Memory is what your agents learn across runs. You can read and change all of it."
+ },
+ {
+  "at": 45.22,
+  "end": 49.08,
   "view": "registry",
-  "text": "And the Toolkit gives agents new tools in one click."
+  "text": "And the Toolkit adds tools and skills to any agent, in one click."
  },
  {
-  "at": 25.45,
-  "end": 28.7,
+  "at": 49.58,
+  "end": 54.06,
   "view": null,
-  "text": "Press Control K to find anything. Let's get to work."
+  "text": "That's it. Press Control K any time to find anything. Let's get to work."
  }
 ]
