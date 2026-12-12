@@ -142,6 +142,10 @@ pub const RUNNER: &str = "/opt/kalypso/runner/runner.mjs";
 /// The image with the runner; images built FROM it work too.
 pub const RUNNER_IMAGE: &str = "ghcr.io/kalyppso/agent-runner:latest";
 
+/// What an agent's process exits with when its sandbox's image can't run it (no runner, no Claude
+/// Code). Starting it again can't help, so the supervisor doesn't (#195).
+pub const NO_RUNNER: i64 = 64;
+
 /// A Claude Agent SDK agent: the runner in the sandbox drives the SDK, sends model calls
 /// through the gateway with the sandbox's virtual key, and asks the policy engine before
 /// every tool call. Its stdout is JSON lines, turned into transcript events here.
@@ -172,7 +176,8 @@ impl AgentRuntime for ClaudeSdkRuntime {
             format!("KALYPSO_SKILLS={}", ctx.skills),
         ];
         let setup = if a.master { super::master::install(&mut env) } else { String::new() };
-        let wrapper = format!("echo $$ > {pid_file}; [ -f {RUNNER} ] || {{ echo '{missing}'; exit 64; }}; {setup}exec node {RUNNER}");
+        let wrapper =
+            format!("echo $$ > {pid_file}; [ -f {RUNNER} ] || {{ echo '{missing}'; exit {NO_RUNNER}; }}; {setup}exec node {RUNNER}");
         let cmd = ["/bin/sh", "-c", wrapper.as_str()];
         let (env, cwd) = with_repo(env, a);
         let (stream, handle) = ctx.provider.open_process(&a.ns, ctx.sandbox_id, &cmd, &cwd, &env).await?;
@@ -224,11 +229,16 @@ impl AgentRuntime for OpenAiRuntime {
             format!("KALYPSO_MAX_TURNS={}", a.max_turns),
             // Empty: the model's own default.
             format!("KALYPSO_EFFORT={}", a.effort),
+            format!("KALYPSO_MCP={}", ctx.mcp),
             format!("KALYPSO_SKILLS={}", ctx.skills),
+            // MCP servers at a URL go out through the sandbox's proxy settings, which Node
+            // only follows when told to.
+            "NODE_USE_ENV_PROXY=1".into(),
         ];
         let setup = if a.master { super::master::install(&mut env) } else { String::new() };
-        let wrapper =
-            format!("echo $$ > {pid_file}; [ -f {OPENAI_RUNNER} ] || {{ echo '{missing}'; exit 64; }}; {setup}exec node {OPENAI_RUNNER}");
+        let wrapper = format!(
+            "echo $$ > {pid_file}; [ -f {OPENAI_RUNNER} ] || {{ echo '{missing}'; exit {NO_RUNNER}; }}; {setup}exec node {OPENAI_RUNNER}"
+        );
         let cmd = ["/bin/sh", "-c", wrapper.as_str()];
         let (env, cwd) = with_repo(env, a);
         let (stream, handle) = ctx.provider.open_process(&a.ns, ctx.sandbox_id, &cmd, &cwd, &env).await?;
@@ -281,7 +291,7 @@ impl AgentRuntime for ClaudeCodeRuntime {
         ];
         let setup = if a.master { super::master::install(&mut env) } else { String::new() };
         let wrapper = format!(
-            "echo $$ > {pid_file}; [ -f {CLAUDE_CODE_RUNNER} ] || {{ echo '{missing}'; exit 64; }}; {setup}exec node {CLAUDE_CODE_RUNNER}"
+            "echo $$ > {pid_file}; [ -f {CLAUDE_CODE_RUNNER} ] || {{ echo '{missing}'; exit {NO_RUNNER}; }}; {setup}exec node {CLAUDE_CODE_RUNNER}"
         );
         let cmd = ["/bin/sh", "-c", wrapper.as_str()];
         let (env, cwd) = with_repo(env, a);
@@ -421,6 +431,8 @@ fn sdk_event(e: Event) -> Event {
         Some("text") => "text",
         // Part of a reply still being written: shown live, never stored (the full text follows).
         Some("delta") => "delta",
+        // How its MCP servers are doing (#25): kept by the supervisor, never stored.
+        Some("mcp") => "mcp",
         Some("tool") => "tool",
         Some("output") => "output",
         // A run that stopped short (turn limit, budget, an error) didn't finish its work.

@@ -7,8 +7,8 @@ const css = fs.readFileSync(new URL("../src/styles.css", import.meta.url), "utf8
 const THEMES = ["black", "white", "blossom"];
 
 function tokens(theme) {
-  const m = css.match(new RegExp(`\\[data-theme="${theme}"\\]\\s*\\{([^}]*)\\}`));
-  if (!m) throw new Error(`no [data-theme="${theme}"] block`);
+  const m = css.match(new RegExp(`\\[data-kalypso-theme="${theme}"\\]\\s*\\{([^}]*)\\}`));
+  if (!m) throw new Error(`no [data-kalypso-theme="${theme}"] block`);
   const out = {};
   for (const [, k, v] of m[1].matchAll(/--([\w-]+):\s*(#[0-9a-fA-F]{6})\b/g)) out[k] = v;
   return out;

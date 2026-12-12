@@ -45,7 +45,7 @@ export function ChatApprovals({ ns }: { ns: string }) {
               <div className="faint small">Your rule: {r.policy}</div>
             </div>
           </div>
-          <code className="chat-approval-action">{r.action}</code>
+          <code className="chat-approval-action">{r.detail}</code>
           {(r.reason || r.rule) && <div className="dim small">{[r.reason, r.rule].filter(Boolean).join(". ")}</div>}
           <div className="chat-approval-foot">
             <label className="row small dim" style={{ gap: 6, cursor: "pointer" }}>

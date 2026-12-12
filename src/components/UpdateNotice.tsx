@@ -1,6 +1,6 @@
 import { useEffect, useState } from "react";
 import { ArrowDownToLine, Loader2, X } from "lucide-react";
-import { isLive, errorMessage } from "../backend";
+import { isDesktop, errorMessage } from "../backend";
 import { useToast } from "../store";
 
 // Auto-update (#95). The app checks the signed update manifest on the latest GitHub release a few
@@ -39,7 +39,7 @@ export function UpdateNotice() {
   const [progress, setProgress] = useState<number | null | undefined>(undefined);
 
   useEffect(() => {
-    if (!isLive()) return;
+    if (!isDesktop()) return; // kalypso-server updates with its image
     const run = (asked: boolean) =>
       lookForUpdate()
         .then((f) => {

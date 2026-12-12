@@ -41,7 +41,7 @@ export const inkFor = (bg: string) => (contrast(bg, "#000000") >= contrast(bg, "
 
 export function applyAppearance(a: Appearance) {
   const root = document.documentElement;
-  root.dataset.theme = a.theme;
+  root.dataset.kalypsoTheme = a.theme;
   root.style.setProperty("--accent", a.accent);
   root.style.setProperty("--accent-fg", inkFor(a.accent));
   root.style.setProperty("--font", `${fontFamily(a.font)}, system-ui, sans-serif`);

@@ -3,4 +3,12 @@
 /**
  * A call waiting for the user.
  */
-export type ApprovalRequest = { id: string, ns: string, policy_id: string, policy: string, rule: string, reason: string, source: string, action: string, };
+export type ApprovalRequest = { id: string, ns: string, policy_id: string, policy: string, rule: string, reason: string, source: string, 
+/**
+ * The call in one short line.
+ */
+action: string, 
+/**
+ * The whole call: what approval prompts show.
+ */
+detail: string, };

@@ -287,10 +287,17 @@ pub fn clean_request(json: &mut Value, settings: &CleanupSettings) -> Saved {
     if RULES.iter().all(|r| !settings.on(r)) {
         return saved;
     }
-    let Some(messages) = json.get_mut("messages").and_then(|m| m.as_array_mut()) else { return saved };
+    // The Responses API calls them `input`.
+    let key = if json.get("messages").is_some() { "messages" } else { "input" };
+    let Some(messages) = json.get_mut(key).and_then(|m| m.as_array_mut()) else { return saved };
     // Tool names by call id, from the assistant turns.
     let mut names = std::collections::HashMap::new();
     for m in messages.iter() {
+        if m.get("type").and_then(|t| t.as_str()) == Some("function_call") {
+            if let (Some(id), Some(n)) = (m.get("call_id").and_then(|v| v.as_str()), m.get("name").and_then(|v| v.as_str())) {
+                names.insert(id.to_string(), n.to_string());
+            }
+        }
         for b in m.get("content").and_then(|c| c.as_array()).into_iter().flatten() {
             if b.get("type").and_then(|t| t.as_str()) == Some("tool_use") {
                 if let (Some(id), Some(n)) = (b.get("id").and_then(|v| v.as_str()), b.get("name").and_then(|v| v.as_str())) {
@@ -314,6 +321,14 @@ pub fn clean_request(json: &mut Value, settings: &CleanupSettings) -> Saved {
         }
     };
     for m in messages.iter_mut() {
+        // Responses: {"type":"function_call_output","call_id":…,"output":"…"}
+        if m.get("type").and_then(|t| t.as_str()) == Some("function_call_output") {
+            let tool = name_of(m.get("call_id").and_then(|v| v.as_str()));
+            if let Some(out) = m.get_mut("output") {
+                tidy(out, &tool, &mut saved);
+            }
+            continue;
+        }
         // OpenAI: {"role":"tool","tool_call_id":…,"content":"…" | [{"type":"text","text":…}]}
         if m.get("role").and_then(|r| r.as_str()) == Some("tool") {
             let tool = name_of(m.get("tool_call_id").and_then(|v| v.as_str()));
@@ -448,5 +463,17 @@ mod tests {
         ]});
         clean_request(&mut openai, &CleanupSettings::default());
         assert_eq!(openai["messages"][1]["content"], "FAIL");
+
+        let mut responses = json!({"instructions": noisy, "input": [
+            {"role":"user","content": noisy},
+            {"type":"function_call","call_id":"c1","name":"bash","arguments":"{}"},
+            {"type":"function_call_output","call_id":"c1","output": noisy},
+            {"type":"function_call","call_id":"c2","name":"read_file","arguments":"{}"},
+            {"type":"function_call_output","call_id":"c2","output": noisy}
+        ]});
+        clean_request(&mut responses, &CleanupSettings::default());
+        assert_eq!(responses["input"][2]["output"], "FAIL");
+        assert_eq!(responses["input"][4]["output"], noisy, "a file read is left alone");
+        assert_eq!((&responses["input"][0]["content"], &responses["instructions"]), (&json!(noisy), &json!(noisy)));
     }
 }

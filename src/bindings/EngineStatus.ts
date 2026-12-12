@@ -21,4 +21,8 @@ os: string,
  * Whether the `podman` / `docker` commands are installed, to tell "not installed"
  * apart from "installed but not running".
  */
-podman_cli: boolean, docker_cli: boolean, };
+podman_cli: boolean, 
+/**
+ * KALYPSO is starting the Podman machine (#194).
+ */
+starting: boolean, docker_cli: boolean, };

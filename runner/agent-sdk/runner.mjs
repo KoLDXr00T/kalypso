@@ -14,7 +14,8 @@ import http from "node:http";
 import net from "node:net";
 import path from "node:path";
 import readline from "node:readline";
-import { openSession, projectInstructions, transcript } from "./session.mjs";
+import { openSession, projectInstructions, transcript, unreachable } from "./session.mjs";
+import { watchMcp } from "./mcp.mjs";
 
 const SOCK = process.env.KALYPSO_GATEWAY_SOCK || "/run/kalypso/gateway/gateway.sock";
 const KEY_FILE = process.env.KALYPSO_GATEWAY_KEY_FILE || "/run/kalypso/secrets/KALYPSO_GATEWAY_KEY";
@@ -66,6 +67,8 @@ const viaSocket = fs.existsSync(SOCK);
 if (!viaSocket && !RELAY) fail("This sandbox has no way to reach the KALYPSO gateway (no socket, no KALYPSO_GATEWAY_URL).");
 /** Where gateway requests go: the socket, or the relay's host and port. */
 const target = viaSocket ? { socketPath: SOCK } : (() => { const u = new URL(RELAY); return { host: u.hostname, port: Number(u.port || 80) }; })();
+const offline = await unreachable(target);
+if (offline) fail(offline);
 
 // The SDK speaks TCP; over a socket, pipe a loopback port to it. The relay is TCP already.
 let shim = null;
@@ -135,8 +138,8 @@ export function toolCall(name, input = {}) {
     case "WebSearch":
       return { kind: "web_search", content: s(input.query) };
     default:
-      if (name.startsWith("mcp__")) return { kind: "mcp", tool: name, content: clip(JSON.stringify(input), 4000) };
-      return { kind: name.toLowerCase(), tool: name, content: clip(JSON.stringify(input), 4000) };
+      if (name.startsWith("mcp__")) return { kind: "mcp", tool: name, content: JSON.stringify(input) };
+      return { kind: name.toLowerCase(), tool: name, content: JSON.stringify(input) };
   }
 }
 
@@ -315,8 +318,10 @@ const options = {
   },
 };
 
+let watching = false;
 try {
-  for await (const m of query({ prompt: messages(), options })) {
+  const run = query({ prompt: messages(), options });
+  for await (const m of run) {
     if (m.type === "system" && m.subtype === "api_retry") {
       // Say so at once instead of retrying in silence for minutes. A refused key won't fix itself.
       const status = m.error_status;
@@ -329,6 +334,11 @@ try {
       }
     } else if (m.type === "system" && m.subtype === "init") {
       fs.writeFileSync(sessionFile, m.session_id);
+      if (options.mcpServers && !watching) {
+        watching = true;
+        // Only these fields: a server's config holds its secrets.
+        watchMcp(async () => (await run.mcpServerStatus()).map((s) => ({ name: s.name, ok: s.status === "connected", tools: s.tools?.length ?? 0, ...(s.status === "connected" ? {} : { error: s.error ?? s.status }) })), emit);
+      }
       store.record([], { native_id: m.session_id, model: m.model });
       emit({ t: "ready", text: `${m.model} · ${m.tools.length} tools${resume ? " · resumed" : ""}` });
     } else if (m.type === "stream_event") {

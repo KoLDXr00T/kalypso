@@ -2,14 +2,14 @@
 // off macOS, window controls). The window starts hidden and is shown here once the first
 // frame is painted, so it opens on the finished UI instead of a blank or white frame.
 
-import { isLive } from "./backend";
+import { isDesktop } from "./backend";
 
 export type Os = "mac" | "windows" | "linux";
 
 export const os: Os = /Mac/i.test(navigator.userAgent) ? "mac" : /Windows/i.test(navigator.userAgent) ? "windows" : "linux";
 
 /** True in the desktop app, where KALYPSO draws the title bar itself. */
-export const customChrome = isLive();
+export const customChrome = isDesktop();
 
 /** Mark the document so styles can make room for macOS traffic lights or window controls. */
 export function markChrome() {

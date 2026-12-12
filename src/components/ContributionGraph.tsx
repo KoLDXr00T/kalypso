@@ -1,4 +1,9 @@
 import { useEffect, useMemo, useRef, useState } from "react";
+import { Card } from "@astryxdesign/core/Card";
+import { Heading } from "@astryxdesign/core/Heading";
+import { Text } from "@astryxdesign/core/Text";
+import { HStack, VStack } from "@astryxdesign/core/Stack";
+import { SegmentedControl, SegmentedControlItem } from "@astryxdesign/core/SegmentedControl";
 import type { Commit } from "../types";
 import type { ContributionDay } from "../bindings/ContributionDay";
 
@@ -63,7 +68,9 @@ export function ContributionGraph({ commits, seed, history = true, counts }: { c
   const total = days.reduce((s, d) => s + count(d), 0);
   const max = Math.max(1, ...days.map(count));
   const level = (n: number) => (n === 0 ? 0 : Math.min(4, Math.ceil((n / max) * 4)));
-  const fill = (lv: number) => (lv === 0 ? "var(--card-3)" : `color-mix(in srgb, var(--accent-hi) ${LEVELS[lv]}%, var(--card-3))`);
+  // Astryx tokens: the cells sit on an Astryx card, light or dark.
+  const empty = "color-mix(in srgb, var(--color-text-primary) 8%, var(--color-background-surface))";
+  const fill = (lv: number) => (lv === 0 ? empty : `color-mix(in srgb, var(--color-text-primary) ${LEVELS[lv] * 0.85}%, var(--color-background-surface))`);
 
   const weeks: Day[][] = [];
   days.forEach((d, i) => {
@@ -77,16 +84,17 @@ export function ContributionGraph({ commits, seed, history = true, counts }: { c
   const height = TOP + 7 * (CELL + GAP);
 
   return (
-    <div className="card" style={{ marginBottom: 16 }}>
-      <div className="card-head">
-        <span className="card-title">{total.toLocaleString()} commits in the last year</span>
+    <Card padding={5}>
+      <VStack gap={4}>
+      <HStack gap={3}>
+        <Heading level={3}>{total.toLocaleString()} commits in the last year</Heading>
         <span className="spacer" />
-        <div className="segmented">
-          {(["all", "agents", "people"] as const).map((w) => (
-            <button key={w} className={who === w ? "active" : ""} onClick={() => setWho(w)}>{w === "all" ? "Everyone" : w === "agents" ? "Agents" : "People"}</button>
-          ))}
-        </div>
-      </div>
+        <SegmentedControl label="Whose commits" size="sm" value={who} onChange={(v) => setWho(v as typeof who)}>
+          <SegmentedControlItem value="all" label="Everyone" />
+          <SegmentedControlItem value="agents" label="Agents" />
+          <SegmentedControlItem value="people" label="People" />
+        </SegmentedControl>
+      </HStack>
       <div ref={wrap} style={{ position: "relative", overflowX: "auto" }} onMouseLeave={() => setHover(null)}>
         <svg width={width} height={height} style={{ display: "block" }}>
           {weeks.map((w, wi) => {
@@ -127,13 +135,14 @@ export function ContributionGraph({ commits, seed, history = true, counts }: { c
           </div>
         )}
       </div>
-      <div className="row faint small" style={{ marginTop: 10 }}>
-        <span>Agent commits are tagged with a KALYPSO-Agent trailer.</span>
+      <HStack gap={1.5}>
+        <Text type="supporting" color="secondary">Agent commits are tagged with a KALYPSO-Agent trailer.</Text>
         <span className="spacer" />
-        Less
+        <Text type="supporting" color="secondary">Less</Text>
         {LEVELS.map((_, i) => <span key={i} style={{ width: CELL, height: CELL, borderRadius: 3, background: fill(i) }} />)}
-        More
-      </div>
-    </div>
+        <Text type="supporting" color="secondary">More</Text>
+      </HStack>
+      </VStack>
+    </Card>
   );
 }

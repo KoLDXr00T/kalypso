@@ -25,6 +25,8 @@ pub struct EngineStatus {
     /// Whether the `podman` / `docker` commands are installed, to tell "not installed"
     /// apart from "installed but not running".
     pub podman_cli: bool,
+    /// KALYPSO is starting the Podman machine (#194).
+    pub starting: bool,
     pub docker_cli: bool,
 }
 
@@ -37,6 +39,7 @@ pub async fn engine_status(current: &Runtime) -> EngineStatus {
         found,
         os: std::env::consts::OS.to_string(),
         podman_cli: crate::sandbox::oci::podman_bin().is_some(),
+        starting: current.starting(),
         docker_cli: on_path("docker"),
     }
 }

@@ -68,9 +68,14 @@ pub fn init_secret(db: &crate::store::Db) -> crate::error::Result<()> {
     Ok(())
 }
 
-fn hmac(key: &[u8; 32], msg: &[u8]) -> [u8; 32] {
+/// HMAC-SHA256 (RFC 2104): a key longer than the 64-byte block is hashed first.
+pub(crate) fn hmac(key: &[u8], msg: &[u8]) -> [u8; 32] {
     let mut k = [0u8; 64];
-    k[..32].copy_from_slice(key);
+    if key.len() > 64 {
+        k[..32].copy_from_slice(&Sha256::digest(key));
+    } else {
+        k[..key.len()].copy_from_slice(key);
+    }
     let pad = |b: u8| k.iter().map(|x| x ^ b).collect::<Vec<u8>>();
     let inner = Sha256::new().chain_update(pad(0x36)).chain_update(msg).finalize();
     Sha256::new().chain_update(pad(0x5c)).chain_update(inner).finalize().into()
@@ -414,5 +419,14 @@ mod tests {
         assert_ne!(a, hmac(&key, b"sb-2"));
         assert_ne!(a, hmac(&[8u8; 32], b"sb-1"));
         assert!(same("abc", "abc") && !same("abc", "abd") && !same("abc", "ab"));
+    }
+
+    #[test]
+    fn hmac_takes_long_keys() {
+        // RFC 4231 test case 6: a 131-byte key.
+        let key = [0xaau8; 131];
+        let mac = hmac(&key, b"Test Using Larger Than Block-Size Key - Hash Key First");
+        let hex: String = mac.iter().map(|b| format!("{b:02x}")).collect();
+        assert_eq!(hex, "60e431591ee0b67f0d8a26aacbf5b77f8e0bc6213728c5140546040f0ee37f54");
     }
 }

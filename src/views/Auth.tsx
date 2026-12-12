@@ -1,4 +1,6 @@
-import { useEffect, useState } from "react";
+import { useState } from "react";
+import { Button } from "@astryxdesign/core/Button";
+import { TextInput } from "@astryxdesign/core/TextInput";
 import { siGithub, siGitlab, siGoogle, type SimpleIcon } from "simple-icons";
 import { useStore } from "../store";
 import { Logo } from "../components/Logo";
@@ -21,8 +23,9 @@ export function BrandIcon({ icon, size = 16 }: { icon: SimpleIcon; size?: number
 export const providerIcon = (id: AuthProvider) => PROVIDERS.find((p) => p.id === id)?.icon;
 export const providerLabel = (id: AuthProvider) => PROVIDERS.find((p) => p.id === id)?.label ?? "Email";
 
-// Prototype sign-in. The desktop build opens the provider in the system
-// browser and finishes OAuth (PKCE) on a loopback redirect; see ARCHITECTURE.md §4.16.
+// Local sign-in. Provider sign-in (OAuth with PKCE on a loopback redirect,
+// ARCHITECTURE.md §4.16) arrives with accounts in #37; until then the
+// provider buttons are shown but disabled.
 export function Auth() {
   const { dispatch } = useStore();
   const [mode, setMode] = useState<"signin" | "signup">("signin");
@@ -30,19 +33,6 @@ export function Auth() {
   const [email, setEmail] = useState("");
   const [password, setPassword] = useState("");
   const [error, setError] = useState("");
-  const [waiting, setWaiting] = useState<Exclude<AuthProvider, "email"> | null>(null);
-
-  useEffect(() => {
-    if (!waiting) return;
-    const t = setTimeout(() => {
-      dispatch({
-        type: "login",
-        session: { name: "Noor Haddad", email: "noor@example.com", provider: waiting, linked: [waiting], since: new Date().toISOString().slice(0, 10) },
-      });
-    }, 1400);
-    return () => clearTimeout(t);
-  }, [waiting, dispatch]);
-
   const submit = (e: React.FormEvent) => {
     e.preventDefault();
     if (mode === "signup" && !name.trim()) return setError("Enter your name.");
@@ -59,20 +49,6 @@ export function Auth() {
     setError("");
   };
 
-  if (waiting) {
-    const p = PROVIDERS.find((x) => x.id === waiting)!;
-    return (
-      <div className="auth">
-        <div className="auth-card" style={{ alignItems: "center", textAlign: "center" }}>
-          <span className="logo" style={{ width: 44, height: 44 }}><BrandIcon icon={p.icon} size={20} /></span>
-          <h1>Continue in your browser</h1>
-          <p className="dim" style={{ margin: 0 }}>We opened {p.label} in your browser. KALYPSO will finish signing you in when you approve.</p>
-          <button className="btn ghost" onClick={() => setWaiting(null)}>Cancel</button>
-        </div>
-      </div>
-    );
-  }
-
   return (
     <div className="auth">
       <div className="auth-card">
@@ -83,30 +59,23 @@ export function Auth() {
         </div>
 
         {PROVIDERS.map((p) => (
-          <button key={p.id} className="btn provider" onClick={() => setWaiting(p.id)}>
-            <BrandIcon icon={p.icon} /> Continue with {p.label}
-          </button>
+          <Button key={p.id} label={`Continue with ${p.label}`} icon={<BrandIcon icon={p.icon} />} width="100%" isDisabled tooltip="Coming soon: sign-in with accounts (#37)" />
         ))}
+        <p className="dim small" style={{ margin: 0, textAlign: "center" }}>Google, GitHub and GitLab sign-in are coming soon.</p>
 
         <div className="divider">or</div>
 
         <form onSubmit={submit} style={{ display: "flex", flexDirection: "column", gap: 12 }} noValidate>
-          {mode === "signup" && (
-            <label className="field">Name<input className="input" value={name} onChange={(e) => setName(e.target.value)} autoComplete="name" /></label>
-          )}
-          <label className="field">Email<input className="input" type="email" value={email} onChange={(e) => setEmail(e.target.value)} autoComplete="email" /></label>
-          {/* Not a <label>: it holds a button, which a label would take over. */}
-          <div className="field">
-            <span className="row"><label htmlFor="auth-password">Password</label><span className="spacer" />{mode === "signin" && <button type="button" className="link small" disabled title="Password reset arrives with accounts (#37)">Forgot password?</button>}</span>
-            <input id="auth-password" className="input" type="password" value={password} onChange={(e) => setPassword(e.target.value)} autoComplete={mode === "signin" ? "current-password" : "new-password"} />
-          </div>
+          {mode === "signup" && <TextInput label="Name" value={name} onChange={setName} autoComplete="name" width="100%" />}
+          <TextInput label="Email" type="email" value={email} onChange={setEmail} autoComplete="email" width="100%" />
+          <TextInput label="Password" type="password" value={password} onChange={setPassword} autoComplete={mode === "signin" ? "current-password" : "new-password"} width="100%" />
           {error && <div className="field-error" role="alert">{error}</div>}
-          <button className="btn primary">{mode === "signin" ? "Sign in" : "Create account"}</button>
+          <Button type="submit" variant="primary" label={mode === "signin" ? "Sign in" : "Create account"} width="100%" />
         </form>
 
         <div className="dim small" style={{ textAlign: "center" }}>
           {mode === "signin" ? "New to KALYPSO? " : "Already have an account? "}
-          <button className="link" onClick={switchMode}>{mode === "signin" ? "Create an account" : "Sign in"}</button>
+          <button type="button" className="link" onClick={switchMode}>{mode === "signin" ? "Create an account" : "Sign in"}</button>
         </div>
       </div>
     </div>

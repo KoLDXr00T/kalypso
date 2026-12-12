@@ -31,20 +31,34 @@ const KEEP_RESULTS = 6;
 /** Turns kept word for word after a summary. */
 const KEEP_TURNS = 2;
 
-/** The model's context window in tokens. */
-export function windowFor(provider, model, env = process.env) {
+/**
+ * The model's context window in tokens. A local server runs a model with whatever window it was
+ * started with, not the one the model was made for, and many cut the prompt without saying so.
+ * So for those the name says nothing: `ask` fetches the server's model list, where vLLM and
+ * llama.cpp give the real window, and without an answer it counts as small.
+ */
+export async function windowFor(provider, model, { env = process.env, ask = async () => null } = {}) {
   const set = Number(env.KALYPSO_CONTEXT_WINDOW);
   if (set > 0) return set;
+  if (LOCAL_PROVIDERS.has(provider)) {
+    const list = (await ask())?.data;
+    const m = Array.isArray(list) ? list.find((x) => x?.id === model) : null;
+    const served = Number(m?.max_model_len ?? m?.meta?.n_ctx);
+    return served > 0 ? served : 8_192;
+  }
   for (const [re, n] of WINDOWS) if (re.test(model)) return n;
-  // Local servers often run with a small window and cut the prompt without saying so.
-  return LOCAL_PROVIDERS.has(provider) ? 8_192 : 128_000;
+  return 128_000;
 }
+
+/** The most characters of one tool result to send: at most about an eighth of the window. */
+export const resultLimit = (window, most) => Math.min(most, Math.floor(window / 2));
 
 /** When to clear and when to summarize, in prompt tokens. KALYPSO_CLEAR_AT / KALYPSO_COMPACT_AT override. */
 export function thresholds(window, env = process.env) {
   const clearAt = Number(env.KALYPSO_CLEAR_AT) || Math.min(CLEAR_TOKENS, Math.floor(window * 0.6));
   const compactAt = Number(env.KALYPSO_COMPACT_AT) || Math.min(COMPACT_TOKENS, Math.floor(window * 0.8));
-  return { clearAt, compactAt: Math.max(compactAt, clearAt) };
+  // In a small window, six results alone would fill it.
+  return { clearAt, compactAt: Math.max(compactAt, clearAt), keep: window < 32_000 ? 2 : KEEP_RESULTS };
 }
 
 const textOf = (m) => (typeof m.content === "string" ? m.content : Array.isArray(m.content) ? m.content.map((c) => c.text ?? "").join("\n") : "");
@@ -81,15 +95,23 @@ export function clearToolResults(messages, keep = KEEP_RESULTS) {
   return { messages: out, cleared: clear.size, freed };
 }
 
+/** Steps kept word for word when one long task is summarized halfway. */
+const KEEP_STEPS = 3;
+
 /**
  * Where the kept tail starts: at the user message that opens the last `turns` turns, so a tool
- * call is never separated from its result. -1 when there is nothing before it to summarize.
+ * call is never separated from its result. One long task has no such message, so there it is the
+ * model message that opens the last few steps. -1 when there is nothing before it to summarize.
  */
-export function tailStart(messages, turns = KEEP_TURNS) {
+export function tailStart(messages, turns = KEEP_TURNS, limit = Infinity) {
   const users = messages.map((m, i) => (m.role === "user" ? i : -1)).filter((i) => i > 0);
   if (!users.length) return -1;
   const at = users[Math.max(0, users.length - turns)];
-  // The system prompt is at 0; keep at least one message to summarize.
+  // The system prompt is at 0; keep at least one message to summarize. A tail that would
+  // itself take half the limit frees nothing: then cut inside the current task instead.
+  if (at > 1 && estimate(messages.slice(at)) < limit / 2) return at;
+  const steps = messages.map((m, i) => (m.role === "assistant" ? i : -1)).filter((i) => i > 0);
+  if (steps.length >= KEEP_STEPS * 2) return steps[steps.length - KEEP_STEPS];
   return at > 1 ? at : -1;
 }
 

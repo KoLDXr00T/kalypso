@@ -80,7 +80,7 @@ export function Orb({ size, active = false, pulse = 0, beat = 0, className, labe
     readColour();
     // The theme can change while the orb is on screen.
     const themeWatch = new MutationObserver(readColour);
-    themeWatch.observe(document.documentElement, { attributes: true, attributeFilter: ["data-theme", "style", "class"] });
+    themeWatch.observe(document.documentElement, { attributes: true, attributeFilter: ["data-kalypso-theme", "style", "class"] });
 
     const draw = (now: number) => {
       const dt = Math.min((now - last) / 1000, 0.05);

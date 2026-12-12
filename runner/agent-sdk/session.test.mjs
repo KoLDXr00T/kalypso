@@ -1,7 +1,9 @@
 // node --test runner/agent-sdk/session.test.mjs
 import assert from "node:assert/strict";
+import http from "node:http";
+import net from "node:net";
 import test from "node:test";
-import { fromOpenAI, toOpenAI, transcript } from "./session.mjs";
+import { fromOpenAI, toOpenAI, transcript, unreachable } from "./session.mjs";
 
 const view = {
   session: "s1", next_seq: 6, messages: [
@@ -52,4 +54,17 @@ test("a repository's AGENTS.md and CLAUDE.md reach the prompt", async () => {
   assert.match(both, /AGENTS\.md[^]*Use pnpm, never npm\.[^]*CLAUDE\.md[^]*make check/);
   assert.doesNotMatch(projectInstructions(dir, false), /CLAUDE/, "the Claude SDK reads CLAUDE.md itself");
   fs.rmSync(dir, { recursive: true });
+});
+
+test("a gateway counts as reachable only when it answers (#196)", async () => {
+  const listen = (server) => new Promise((r) => server.listen(0, "127.0.0.1", () => r({ host: "127.0.0.1", port: server.address().port })));
+  const up = http.createServer((_, res) => { res.statusCode = 404; res.end(); });
+  assert.equal(await unreachable(await listen(up)), null);
+  up.close();
+  // What a relay with no way to the host looks like: it accepts, then says nothing.
+  const sockets = [];
+  const mute = net.createServer((s) => { s.on("error", () => {}); sockets.push(s); });
+  assert.match(await unreachable(await listen(mute), 100), /can't reach KALYPSO's gateway \(no answer within 0\.1 s\)/);
+  sockets.forEach((s) => s.destroy());
+  mute.close();
 });

@@ -144,7 +144,7 @@
 .chat-approval-head { display: flex; align-items: center; gap: 10px; }
 .chat-approval-icon { display: grid; place-items: center; width: 28px; height: 28px; border-radius: 8px; background: var(--panel-2); color: var(--accent-hi); flex: none; }
 .chat-approval-title { font-size: 13.5px; }
-.chat-approval-action { display: block; padding: 8px 10px; border-radius: 8px; background: var(--panel-2); font-size: 12.5px; white-space: pre-wrap; word-break: break-word; }
+.chat-approval-action { display: block; max-height: 40vh; overflow: auto; padding: 8px 10px; border-radius: 8px; background: var(--panel-2); font-size: 12.5px; white-space: pre-wrap; word-break: break-word; }
 .chat-approval-foot { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
 .plan-steer { display: flex; gap: 8px; padding: 8px 12px 12px; border-top: 1px solid var(--line); }
 .plan-steer .input { flex: 1; min-width: 0; font-size: 13px; }

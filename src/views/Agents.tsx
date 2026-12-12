@@ -13,6 +13,7 @@ import { AgentGear } from "../components/AgentGear";
 import { FailureCard, explainFailure } from "../components/Failure";
 import { Logo } from "../components/Logo";
 import type { AgentPatch } from "../bindings/AgentPatch";
+import { engineDown, useEngine } from "../engine";
 import { openSettings } from "./Settings";
 import type { PullRequest } from "../bindings/PullRequest";
 import "../styles/agents.css";
@@ -305,6 +306,7 @@ function LiveAgentDetail({ agent: a, onBack }: { agent: Agent; onBack: () => voi
     api.agentDelete(state.ns, a.id).then(() => syncNamespace(state.ns, dispatch)).then(() => { toast(`Deleted ${a.name}`, "warn"); onBack(); }).catch((e) => toast(errorMessage(e), "err"));
   };
 
+  const engine = useEngine();
   const active = ["running", "starting", "restarting", "paused"].includes(a.status);
   const bad = a.status === "failed";
   const runner = a.runtime === "claude-sdk" || a.runtime === "claude-code" || a.runtime === "openai-compat";
@@ -345,6 +347,12 @@ function LiveAgentDetail({ agent: a, onBack }: { agent: Agent; onBack: () => voi
       }
       conversation={
         <>
+          {engineDown(engine) && (
+            <p className="agent-reason bad" role="status">
+              {engine === "starting" ? "Podman is starting. Agents can run once it is up." : `No container engine is running, so ${a.name} can't work. Start Podman or Docker; KALYPSO connects on its own.`}
+            </p>
+          )}
+          {runner && sb && !bad && <NoRunner sandbox={sb} />}
           {bad && (
             <div className="agent-failure">
               <FailureCard
@@ -412,6 +420,7 @@ function EditAgent({ agent: a, onClose }: { agent: Agent; onClose: () => void })
   const [restart, setRestart] = useState(a.restart ?? "on-failure");
   const [maxRestarts, setMaxRestarts] = useState(String(a.maxRestarts ?? 3));
   const [maxTurns, setMaxTurns] = useState(String(a.maxTurns ?? 0));
+  const picked = sandboxes.find((s) => s.id === sandboxId);
   const [granted, setGranted] = useState<string[]>(a.secrets ?? []);
   const grantable = useNamespaced().secrets.filter((x) => x.scope === "agent");
   const [saving, setSaving] = useState(false);
@@ -477,6 +486,7 @@ function EditAgent({ agent: a, onClose }: { agent: Agent; onClose: () => void })
           </select>
         </label>
       </div>
+      {runner && picked && <NoRunner sandbox={picked} />}
       <label className="field">Role<input className="input" value={role} onChange={(e) => setRole(e.target.value)} placeholder="What does this agent do?" /></label>
       {runner && (
         <div className="field-row">
@@ -562,7 +572,18 @@ const EFFORT_HINT = "Reasoning is billed as output, the priciest tokens. Lower e
 
 /** The image with KALYPSO's agent runner, which Claude Agent SDK agents need. */
 export const RUNNER_IMAGE = "ghcr.io/kalyppso/agent-runner:latest";
-const hasRunner = (image: string) => /agent-runner/.test(image);
+/** Whether an image is known to have it, by name: one built FROM it under another name isn't. */
+export const hasRunner = (image: string) => /agent-runner/.test(image);
+
+/** Warns that a sandbox's image can't run an agent (#195); nothing when it can. */
+function NoRunner({ sandbox }: { sandbox: { name: string; image: string } }) {
+  if (hasRunner(sandbox.image)) return null;
+  return (
+    <p className="agent-reason bad" role="status" style={{ margin: 0 }}>
+      {sandbox.name} runs <span className="mono">{sandbox.image}</span>, which has no agent runner unless it is built FROM <span className="mono">{RUNNER_IMAGE}</span>. Use a sandbox made from that image.
+    </p>
+  );
+}
 
 /** New agent, created in the core. */
 function NewLiveAgent({ onClose }: { onClose: () => void }) {
@@ -676,11 +697,7 @@ function NewLiveAgent({ onClose }: { onClose: () => void }) {
           </Field>
         </div>
       )}
-      {runner && picked && !hasRunner(picked.image) && (
-        <p className="agent-reason bad" style={{ margin: 0 }}>
-          {picked.name} runs <span className="mono">{picked.image}</span>, which has no agent runner. Use a sandbox with <span className="mono">{RUNNER_IMAGE}</span>, or an image built FROM it.
-        </p>
-      )}
+      {runner && picked && <NoRunner sandbox={picked} />}
       {/* Not a <label>: it holds buttons, which a label would take over. */}
       <div className="field" role="group" aria-labelledby="repo-field">
         <span id="repo-field">Repository</span>

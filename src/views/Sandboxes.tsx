@@ -1,10 +1,10 @@
 import { useEffect, useState } from "react";
-import { RUNNER_IMAGE } from "./Agents";
+import { hasRunner, RUNNER_IMAGE } from "./Agents";
 import { Boxes, Copy, Network, Pause, Play, Plus, Square, Trash2, X } from "lucide-react";
 import { uid, useNamespaced, useStore, useToast, useCompose } from "../store";
 import { api, errorMessage, isLive, syncNamespace } from "../backend";
 import { EmptyState, Field, Modal, ModalActions, PageHead, PrimaryButton, Status, useErrors, Skeleton } from "../components/ui";
-import { useEngine } from "../engine";
+import { engineDown, useEngine } from "../engine";
 import { openSetup } from "./Setup";
 import "../styles/pages.css";
 import type { Sandbox } from "../types";
@@ -97,7 +97,7 @@ export function Sandboxes() {
 function NewSandbox({ onClose }: { onClose: () => void }) {
   const { state, dispatch } = useStore();
   const [form, setForm] = useState<Pick<Sandbox, "name" | "runtime" | "image" | "cpu" | "memMb" | "network">>({
-    name: "", runtime: "docker", image: "docker.io/library/alpine:3.20", cpu: 2, memMb: 2048, network: "namespace",
+    name: "", runtime: "docker", image: RUNNER_IMAGE, cpu: 2, memMb: 2048, network: "namespace",
   });
   const { errors, check, clear } = useErrors();
   const set = <K extends keyof typeof form>(k: K, v: (typeof form)[K]) => { setForm({ ...form, [k]: v }); clear(k); };
@@ -113,7 +113,7 @@ function NewSandbox({ onClose }: { onClose: () => void }) {
   }, []);
   const engine = useEngine();
   const create = () => {
-    if (engine === "none") { toast("No container engine is connected yet. Start Podman or Docker; KALYPSO connects on its own.", "err"); return; }
+    if (engineDown(engine)) { toast(engine === "starting" ? "Podman is still starting. Try again in a moment." : "No container engine is connected yet. Start Podman or Docker; KALYPSO connects on its own.", "err"); return; }
     const name = form.name.trim();
     const ok = check({
       name: !name ? "Name the sandbox."
@@ -143,7 +143,7 @@ function NewSandbox({ onClose }: { onClose: () => void }) {
 
   return (
     <Modal title="New sandbox" subtitle="Hardened by default: read-only root, all capabilities dropped." onClose={onClose}>
-      {engine === "none" && <NoEngine compact />}
+      {engineDown(engine) && <NoEngine compact />}
       <Field label="Name" error={errors.name}>
         <input className="input" autoFocus value={form.name} onChange={(e) => set("name", e.target.value)} placeholder="repo-workspace" />
       </Field>
@@ -169,7 +169,7 @@ function NewSandbox({ onClose }: { onClose: () => void }) {
           </select>
         </label>
       </div>
-      <Field label="Image" error={errors.image} hint={<>For Claude agents, use <button type="button" className="link mono" onClick={() => set("image", RUNNER_IMAGE)}>{RUNNER_IMAGE}</button>.</>}>
+      <Field label="Image" error={errors.image} hint={hasRunner(form.image) ? "Has KALYPSO's agent runner, so agents can run in it." : <>Agents can't run in this image unless it is built FROM <button type="button" className="link mono" onClick={() => set("image", RUNNER_IMAGE)}>{RUNNER_IMAGE}</button>.</>}>
         <input className="input mono" value={form.image} onChange={(e) => set("image", e.target.value)} />
       </Field>
       <div className="field-row">
@@ -241,6 +241,7 @@ function Ports({ sandbox, onClose }: { sandbox: Sandbox; onClose: () => void }) 
 /** Why sandboxes can't be created yet, and how to fix it. Hidden once an engine is connected. */
 function NoEngine({ compact }: { compact?: boolean }) {
   const engine = useEngine();
+  if (engine === "starting") return <div className="no-engine" role="status" style={compact ? { margin: 0 } : undefined}>Starting Podman…</div>;
   if (engine !== "none") return null;
   return (
     <div className="no-engine" role="status" style={compact ? { margin: 0 } : undefined}>

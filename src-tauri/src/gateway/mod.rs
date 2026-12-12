@@ -54,6 +54,9 @@ pub const SANDBOX_URL: &str = "http://gateway.kalypso";
 /// Where sandboxes find the gateway socket.
 pub const SANDBOX_SOCKET_DIR: &str = "/run/kalypso/gateway";
 const MAX_REQUEST: usize = 64 << 20;
+/// The largest tool call that can be checked, far above what a model writes in one. The runner
+/// takes a refused check as a no.
+const MAX_CHECK: usize = 2 << 20;
 
 static SOCKET_DIR: OnceLock<PathBuf> = OnceLock::new();
 
@@ -370,6 +373,8 @@ pub struct Gateway {
     sandbox_gone: OnceLock<SandboxGone>,
     /// Agents sending the same tool call over and over (#131).
     loops: loops::LoopGuard,
+    /// The policy judge's answers so far (`judge`).
+    verdicts: Mutex<std::collections::HashMap<Vec<u8>, Option<String>>>,
 }
 
 /// Called with (namespace, sandbox id) after a sandbox is stopped or deleted.
@@ -425,13 +430,14 @@ fn replace_all(hay: &[u8], needle: &[u8], with: &[u8]) -> Vec<u8> {
 }
 
 /// Whether a model request opens a conversation: nothing the model said is in it yet. Both the
-/// Anthropic and the OpenAI formats carry the history in `messages`; a request without one is
-/// treated as a new conversation.
+/// Anthropic and the OpenAI formats carry the history in `messages`, the Responses API in `input`;
+/// a request without either is treated as a new conversation.
 pub(crate) fn starts_conversation(body: &serde_json::Value) -> bool {
-    match body.get("messages").and_then(|m| m.as_array()) {
-        Some(messages) => !messages.iter().any(|m| m.get("role").and_then(|r| r.as_str()) == Some("assistant")),
-        None => true,
-    }
+    let said = |m: &serde_json::Value| {
+        m.get("role").and_then(|r| r.as_str()) == Some("assistant")
+            || matches!(m.get("type").and_then(|t| t.as_str()), Some("reasoning" | "function_call"))
+    };
+    !["messages", "input"].iter().filter_map(|k| body.get(*k)?.as_array()).flatten().any(said)
 }
 
 /// A model request the gateway refused because a budget was reached.
@@ -483,6 +489,7 @@ impl Gateway {
             board: OnceLock::new(),
             sandbox_gone: OnceLock::new(),
             loops: Default::default(),
+            verdicts: Default::default(),
         })
     }
 
@@ -559,7 +566,7 @@ impl Gateway {
         Router::new()
             .route("/health", get(|| async { "ok" }))
             // "_" can't start a provider name, so this never shadows a provider route.
-            .route("/_kalypso/policy/check", post(policy_check))
+            .route("/_kalypso/policy/check", post(policy_check).layer(DefaultBodyLimit::max(MAX_CHECK)))
             .fallback(proxy)
             .layer(DefaultBodyLimit::max(MAX_REQUEST))
             .with_state(self.clone())
@@ -814,6 +821,108 @@ async fn policy_check(State(gw): State<Arc<Gateway>>, headers: HeaderMap, body: 
     }
 }
 
+/// What the judge's calls are called on the Spend page.
+pub const JUDGE_SOURCE: &str = "policy judge";
+/// Verdicts kept before starting over. One is a hash and a short reason.
+const MAX_VERDICTS: usize = 4096;
+
+/// Judge `call` against plain-language `rules`, in order (#91). Each request is metered under the
+/// caller's key like any model call and refused once the budget is reached. A verdict holds for
+/// the key's life (one run of a sandbox), so a retried call isn't paid for twice; failures are
+/// never kept.
+async fn judge(
+    gw: &Arc<Gateway>,
+    key_id: &str,
+    ns: &str,
+    rules: &[&str],
+    call: &crate::policy::ToolCall,
+) -> Vec<std::result::Result<Option<String>, String>> {
+    use crate::policy;
+    let all = |why: String| vec![Err(why); rules.len()];
+    let judge = match policy::find_judge(&gw.db, &gw.vault, ns) {
+        Ok(j) => j,
+        Err(e) => return all(e.to_string()),
+    };
+    let call_json = serde_json::to_string(call).unwrap_or_default();
+    let id = |rule: &str| hash(&serde_json::json!([key_id, judge.provider, judge.model, rule, call_json]).to_string());
+    let known: Vec<_> = {
+        let kept = gw.verdicts.lock().unwrap();
+        rules.iter().map(|r| kept.get(&id(r)).cloned()).collect()
+    };
+    if known.iter().all(Option::is_some) {
+        return known.into_iter().flatten().map(Ok).collect();
+    }
+
+    let budget = match crate::budget::check(&gw.db, ns, key_id) {
+        Ok(b) => b,
+        Err(e) => return all(e.to_string()),
+    };
+    for message in budget.alerts {
+        let _ = gw.alerts.send(BudgetAlert { ns: ns.into(), message });
+    }
+    if let Some(why) = budget.block.or_else(|| unpriced(gw, ns, &judge.model)) {
+        return all(why);
+    }
+    let judging = rules.iter().zip(known).map(|(rule, known)| {
+        let judge = &judge;
+        async move {
+            if let Some(v) = known {
+                return Ok(v);
+            }
+            let metered = Call {
+                gw: gw.clone(),
+                key_id: key_id.into(),
+                ns: ns.into(),
+                source: JUDGE_SOURCE.into(),
+                provider: judge.provider.clone(),
+                model: judge.model.clone(),
+                stream: false,
+                started: Instant::now(),
+            };
+            let judged = policy::judge_text(rule, call, &gw.http, judge).await;
+            let mut meter = Meter::new(if judge.provider == "anthropic" { Format::Anthropic } else { Format::OpenAi }, false);
+            meter.feed(&judged.body);
+            let (usage, model) = meter.finish();
+            metered.finish(judged.status, usage, model);
+            judged.verdict.map_err(|e| e.to_string())
+        }
+    });
+    let verdicts = futures_util::future::join_all(judging).await;
+    let mut kept = gw.verdicts.lock().unwrap();
+    if kept.len() > MAX_VERDICTS {
+        kept.clear();
+    }
+    for (rule, v) in rules.iter().zip(&verdicts) {
+        if let Ok(v) = v {
+            kept.insert(id(rule), v.clone());
+        }
+    }
+    verdicts
+}
+
+/// Fill in why the judge can't run when the only reasons are the gateway's: the namespace's
+/// budget is used up, or its model has no price while unpriced models are refused. The judge
+/// fails closed, so either one blocks every call a plain-language rule covers.
+pub fn judge_status_now(gw: &Gateway, ns: &str, mut st: crate::policy::JudgeStatus) -> crate::policy::JudgeStatus {
+    if st.problem.is_some() || st.using.is_empty() {
+        return st;
+    }
+    let model = st.using.rsplit_once('/').map_or(st.using.as_str(), |(_, m)| m).to_string();
+    // No key id: only namespace-wide limits apply to the judge's own calls.
+    let blocked = crate::budget::check(&gw.db, ns, "").ok().and_then(|b| b.block);
+    st.problem = blocked.or_else(|| unpriced(gw, ns, &model));
+    st
+}
+
+/// Why `model` is refused for having no price, if it is: it counts as $0, so with a limit set
+/// it could spend past it unseen.
+fn unpriced(gw: &Gateway, ns: &str, model: &str) -> Option<String> {
+    let b = crate::budget::get(&gw.db, ns).ok()?;
+    (b.block_unpriced && b.monthly_limit > 0 && gw.pricing.table().find(model).is_none()).then(|| {
+        format!("{model} has no known price, and this namespace refuses unpriced models while a budget is set. Add its price to pricing.toml, or allow unpriced models on the Spend page.")
+    })
+}
+
 /// What to do when no policy matches: ask the user anyway, under this synthetic policy.
 /// Secret requests (#87) use it, so nothing runs with a secret without a yes.
 pub(crate) struct DefaultAsk {
@@ -845,16 +954,14 @@ pub(crate) async fn decide(
         Ok(p) => p,
         Err(e) => return Err(internal(&e)),
     };
-    let secrets = if policies.iter().any(|p| p.spec == policy::Spec::Secrets) {
-        match gw.vault.values_for_scan(&gw.db, &ns) {
-            Ok(s) => s,
-            // Can't check for leaks: fail closed.
-            Err(e) => return Err(internal(&e)),
-        }
-    } else {
-        Vec::new()
+    // For the leak check, and to keep values out of logs, prompts and notifications. Without them
+    // neither can be done: fail closed.
+    let secrets = match gw.vault.values_for_scan(&gw.db, &ns) {
+        Ok(s) => s,
+        Err(e) => return Err(internal(&e)),
     };
     let action = policy::describe(call, &secrets);
+    let detail = policy::describe_whole(call, &secrets);
     let log = |p: &policy::Policy, outcome: &str| {
         if let Err(e) = policy::log(&gw.db, &ns, p, &source, &action, outcome) {
             tracing::error!(error = %e, "could not record a policy decision");
@@ -874,14 +981,8 @@ pub(crate) async fn decide(
     // (ARCHITECTURE §4.12): a rule that can't be judged counts as tripped.
     let text: Vec<&policy::Policy> = policies.iter().filter(|p| p.enabled && p.spec == policy::Spec::Text).collect();
     if !text.is_empty() {
-        let verdicts: Vec<std::result::Result<Option<String>, String>> = match policy::find_llm_config(&gw.db, &gw.vault, &ns) {
-            Ok(Some((base, key, format))) => {
-                let judging = text.iter().map(|p| policy::judge_text(&p.rule, call, &gw.http, &base, &key, format));
-                futures_util::future::join_all(judging).await.into_iter().map(|v| v.map_err(|e| e.to_string())).collect()
-            }
-            Ok(None) => vec![Err("no ANTHROPIC_API_KEY or OPENAI_API_KEY in this namespace".into()); text.len()],
-            Err(e) => vec![Err(e.to_string()); text.len()],
-        };
+        let rules: Vec<&str> = text.iter().map(|p| p.rule.as_str()).collect();
+        let verdicts = judge(gw, &key_id, &ns, &rules, call).await;
         for (p, verdict) in text.into_iter().zip(verdicts) {
             let reason = match verdict {
                 Ok(None) => continue,
@@ -904,6 +1005,16 @@ pub(crate) async fn decide(
         if policy::granted(&gw.db, &key_id, &h.policy.id).unwrap_or(false) {
             continue;
         }
+        if detail.len() > policy::MAX_DETAIL {
+            log(&h.policy, "blocked");
+            return Err(deny(
+                &h.policy,
+                format!(
+                    "Policy \"{}\" needs the user's approval, and this call is too long for them to read. Do it in smaller steps.",
+                    h.policy.name
+                ),
+            ));
+        }
         log(&h.policy, "asked");
         let req = policy::ApprovalRequest {
             id: crate::vault::new_id("ap"),
@@ -914,6 +1025,7 @@ pub(crate) async fn decide(
             reason: h.reason.clone(),
             source: source.clone(),
             action: action.clone(),
+            detail: detail.clone(),
         };
         match gw.approvals.ask(req, gw.approval_wait()).await {
             Answer::Approved { remember } => {
@@ -956,6 +1068,7 @@ pub(crate) async fn decide(
                 reason: d.reason.clone(),
                 source: source.clone(),
                 action: action.clone(),
+                detail: detail.clone(),
             };
             match gw.approvals.ask(req, gw.approval_wait()).await {
                 Answer::Approved { remember } => {
@@ -1138,16 +1251,9 @@ async fn proxy(State(gw): State<Arc<Gateway>>, req: Request) -> Response {
         call.finish(402, None, None);
         return fail(format, StatusCode::PAYMENT_REQUIRED, &msg);
     }
-    // A model with no price counts as $0, so with a limit set it could spend past it unseen.
-    if let Ok(b) = crate::budget::get(&gw.db, &call.ns) {
-        if b.block_unpriced && b.monthly_limit > 0 && gw.pricing.table().find(&call.model).is_none() {
-            let msg = format!(
-                "{} has no known price, and this namespace refuses unpriced models while a budget is set. Add its price to pricing.toml, or allow unpriced models on the Spend page.",
-                call.model
-            );
-            call.finish(402, None, None);
-            return fail(format, StatusCode::PAYMENT_REQUIRED, &msg);
-        }
+    if let Some(msg) = unpriced(&gw, &call.ns, &call.model) {
+        call.finish(402, None, None);
+        return fail(format, StatusCode::PAYMENT_REQUIRED, &msg);
     }
     let upstream = match gw.http.request(parts.method.clone(), &url).headers(headers).body(bytes).send().await {
         Ok(r) => r,

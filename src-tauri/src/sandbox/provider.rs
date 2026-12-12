@@ -117,6 +117,11 @@ pub trait SandboxProvider: Send + Sync + 'static {
     /// The sandbox's address on its namespace network, if it has one.
     async fn address(&self, ns: &str, id: &str) -> Result<Option<String>>;
 
+    /// Whether the backend still answers. Asked every few seconds while it is connected.
+    async fn alive(&self) -> bool {
+        true
+    }
+
     /// Status changes for KALYPSO sandboxes, whoever caused them. Ends if the backend disconnects.
     fn watch(&self) -> Result<BoxStream<'static, SandboxStatusEvent>>;
 }

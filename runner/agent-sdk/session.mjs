@@ -21,6 +21,24 @@ function target() {
   return null;
 }
 
+/**
+ * Check that KALYPSO answers before any work starts (#196). The relay accepts a connection even
+ * when it can't reach the host, so only an HTTP answer counts, whatever its status. Returns an
+ * explanation when nothing answers, or null.
+ */
+export function unreachable(at = target(), ms = 10_000) {
+  return new Promise((resolve) => {
+    const why = (e) => resolve(`This sandbox can't reach KALYPSO's gateway (${e}). On Windows with Podman, allow KALYPSO through the firewall, or turn on user-mode networking: podman machine set --user-mode-networking. Then start the agent again.`);
+    const req = http.get({ ...at, path: "/_kalypso/ping" }, (res) => {
+      clearTimeout(timer);
+      res.resume();
+      resolve(null);
+    });
+    const timer = setTimeout(() => req.destroy(new Error(`no answer within ${ms / 1000} s`)), ms);
+    req.on("error", (e) => { clearTimeout(timer); why(e.message); });
+  });
+}
+
 function request(method, path, body) {
   return new Promise((resolve, reject) => {
     const t = target();

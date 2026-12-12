@@ -25,8 +25,9 @@ export function ApprovalPrompt() {
   }, [state.ns, state.session]);
 
   const req = queue[0];
-  // On Ask, approvals show inside the conversation instead (#90).
-  if (!req || state.view === "chat") return null;
+  // On Ask, approvals show inside the conversation instead (#90), and in the Inbox on their own
+  // row (#104), except a request for a secret, which needs its value typed in here.
+  if (!req || state.view === "chat" || (state.view === "inbox" && !secretAsked(req))) return null;
 
   const answer = (approve: boolean) => {
     api.policyDecide(req.ns, req.id, approve, approve && remember)
@@ -56,7 +57,7 @@ export function ApprovalPrompt() {
         <span className="spacer" />
         {queue.length > 1 && <span className="badge">{queue.length - 1} more</span>}
       </div>
-      <code className="approval-action">{req.action}</code>
+      <code className="approval-action">{req.detail}</code>
       <div className="dim small">{req.reason}. {req.rule}</div>
       <label className="row small dim" style={{ gap: 6, cursor: "pointer" }}>
         <input type="checkbox" checked={remember} onChange={(e) => setRemember(e.target.checked)} style={{ accentColor: "var(--accent)" }} />

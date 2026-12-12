@@ -130,6 +130,17 @@ npm run dev           # UI only in a browser, on sample data
 
 On WSL, if the window is blank, start it with `WEBKIT_DISABLE_DMABUF_RENDERER=1`.
 
+### In a container
+
+KALYPSO can also run without the desktop window: `kalypso-server` serves the same core and UI to your browser. `compose.yml` runs it next to a Docker engine of its own (Docker in Docker, privileged) for the sandboxes, so agents never touch this machine's containers.
+
+```bash
+docker compose up -d --build
+docker compose logs kalypso     # open the sign-in link it prints
+```
+
+It listens on `127.0.0.1:8420` only. Your data, vault key and sign-in token live in the `data` volume. To run it outside a container, build it with `cargo build --release --bin kalypso-server` and see the settings at the top of `src-tauri/src/bin/kalypso-server.rs`. Not in the browser yet: the app's port forwards (the Browser and Phone panels), desktop notifications and auto-update.
+
 ## Develop
 
 ```bash
@@ -166,8 +177,9 @@ Thanks to everyone who has helped build KALYPSO.
 
 ```
 src/            React UI (views, components, store, generated bindings)
-src-tauri/src/  Rust core: store, ns, vault, sandbox, agent, policy, gateway, budget, events, terminal, ipc
+src-tauri/src/  Rust core: store, ns, vault, sandbox, agent, policy, gateway, budget, events, terminal, ipc, server
 docs/           Architecture and images
+Dockerfile, compose.yml   kalypso-server in a container
 ```
 
 ## License

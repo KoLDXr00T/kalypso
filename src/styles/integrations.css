@@ -55,3 +55,9 @@
 .mcp-presets { display: grid; gap: 10px; margin-bottom: 6px; padding-bottom: 14px; border-bottom: 1px solid var(--border); }
 .mcp-preset-group { display: grid; grid-template-columns: 130px minmax(0, 1fr); gap: 8px; align-items: baseline; }
 @media (max-width: 640px) { .mcp-preset-group { grid-template-columns: 1fr; gap: 4px; } }
+
+/* A SKILL.md shown as is, and what an update changes in it. */
+.skill-md { margin: 8px 0 0; max-height: 360px; overflow: auto; padding: 10px 12px; border: 1px solid var(--border); border-radius: 8px; font-family: var(--mono); font-size: 12px; white-space: pre-wrap; overflow-wrap: anywhere; }
+.skill-md .diff-add { color: var(--ok); }
+.skill-md .diff-del { color: var(--err); }
+.skill-md .diff-same { color: var(--text-2); }

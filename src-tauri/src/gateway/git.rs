@@ -120,8 +120,9 @@ pub async fn api(
             kind: "github".into(),
             tool: Some(format!("{method} {path}")),
             command: Some(format!("gh-api {method} {path}")),
-            url: Some(format!("https://api.github.com{path}")),
-            content: (!body.is_empty()).then(|| String::from_utf8_lossy(&body).chars().take(4000).collect()),
+            // The query only here: rules match the command, and a pattern may end at the path.
+            url: Some(format!("https://api.github.com{path}{}", query.as_ref().map(|q| format!("?{q}")).unwrap_or_default())),
+            content: (!body.is_empty()).then(|| String::from_utf8_lossy(&body).into_owned()),
             ..Default::default()
         };
         if let Err(d) = super::decide(&gw, &key_id, &ns, &source, &call, None).await {

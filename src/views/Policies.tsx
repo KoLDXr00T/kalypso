@@ -1,5 +1,5 @@
 import { formatTime, fromDb } from "../prefs";
-import { useEffect, useState } from "react";
+import { useEffect, useState, type JSX } from "react";
 import { Ban, Eye, Hand, Plus, ShieldCheck, Trash2 } from "lucide-react";
 import { uid, useNamespaced, useStore, useToast, useCompose } from "../store";
 import { CodeReveal, EmptyState, Field, Modal, ModalActions, PageHead, PrimaryButton, Status, Toggle, useErrors, Skeleton } from "../components/ui";
@@ -9,6 +9,8 @@ import { api, errorMessage, isLive, onPolicyLog, toPolicy } from "../backend";
 import type { Policy as PolicyRecord } from "../bindings/Policy";
 import type { PolicyEvent as PolicyEventRecord } from "../bindings/PolicyEvent";
 import type { Spec } from "../bindings/Spec";
+import type { JudgeStatus } from "../bindings/JudgeStatus";
+import { openSettings } from "./Settings";
 
 const ENFORCEMENT: { id: Enforcement; label: string; icon: JSX.Element; hint: string }[] = [
   { id: "block", label: "Block", icon: <Ban size={13} />, hint: "Stop the action outright" },
@@ -34,16 +36,16 @@ const TEMPLATES: (Pick<Policy, "name" | "rule" | "category" | "enforcement"> & {
 function useLivePolicies(ns: string) {
   const toast = useToast();
   const { dispatch } = useStore();
-  const [data, setData] = useState<{ policies: PolicyRecord[]; events: PolicyEventRecord[] } | null>(null);
+  const [data, setData] = useState<{ policies: PolicyRecord[]; events: PolicyEventRecord[]; judge: JudgeStatus } | null>(null);
   const [tick, setTick] = useState(0);
   useEffect(() => {
     if (!isLive()) return;
     let gone = false;
     const load = () =>
-      Promise.all([api.policyList(ns), api.policyEvents(ns, 200)])
-        .then(([policies, events]) => {
+      Promise.all([api.policyList(ns), api.policyEvents(ns, 200), api.policyJudge(ns)])
+        .then(([policies, events, judge]) => {
           if (gone) return;
-          setData({ policies, events });
+          setData({ policies, events, judge });
           // Keep the sidebar and status bar counts in step.
           dispatch({ type: "hydratePolicies", ns, policies: policies.map(toPolicy) });
         })
@@ -104,6 +106,9 @@ export function Policies() {
     ? live.events.filter((e) => (e.outcome === "blocked" || e.outcome === "denied") && new Date(e.ts.replace(" ", "T") + "Z").toDateString() === today).length
     : policyEvents.filter((e) => e.outcome === "blocked" || e.outcome === "denied").length;
   const active = rows.filter((p) => p.enabled);
+  // The judge fails closed, so a plain-language policy it can't judge trips on every call.
+  const unjudged = live?.judge.problem ?? undefined;
+  const waiting = unjudged ? active.filter((p) => p.judge).length : 0;
   const unusedTemplates = TEMPLATES.filter((t) => !rows.some((p) => p.name === t.name));
 
   const fail = (e: unknown) => toast(errorMessage(e), "err");
@@ -159,6 +164,19 @@ export function Policies() {
         </div>
       )}
 
+      {waiting > 0 && (
+        <div className="no-engine" role="status">
+          <div>
+            <div>{waiting === 1 ? "A plain-language policy can't be judged, so it trips on every call it covers." : `${waiting} plain-language policies can't be judged, so they trip on every call they cover.`}</div>
+            <div className="faint small">Reason: {unjudged}.</div>
+          </div>
+          <div className="row">
+            <button className="btn sm" onClick={() => dispatch({ type: "view", view: "secrets" })}>Open Vault</button>
+            <button className="btn sm" onClick={() => openSettings(dispatch, "preferences")}>Pick a judge</button>
+          </div>
+        </div>
+      )}
+
       <div className="card flush" style={{ marginBottom: 24 }}>
         {rows.map((p) => {
           const open = expanded === p.id;
@@ -170,7 +188,7 @@ export function Policies() {
                   <span className="policy-name">{p.name}</span>
                   <span className="dim clip">{p.rule}</span>
                 </button>
-                <span className="faint small policy-scope">{p.judge ? "Needs the judge" : p.scope}</span>
+                <span className="faint small policy-scope" title={p.judge ? unjudged : undefined}>{!p.judge ? p.scope : unjudged ? "Can't be judged" : "Judged"}</span>
                 <div className="segmented">
                   {ENFORCEMENT.map((e) => (
                     <button key={e.id} className={p.enforcement === e.id ? "active" : ""} title={e.hint} onClick={() => patch(p.id, { enforcement: e.id })}>
@@ -183,7 +201,7 @@ export function Policies() {
               {open && (
                 <div className="policy-detail">
                   <p className="dim" style={{ margin: 0 }}>{p.rule}</p>
-                  {p.check && <p className="small" style={{ margin: 0 }}><span className="faint">Checks: </span>{p.check}</p>}
+                  {p.check && <p className="small" style={{ margin: 0 }}><span className="faint">Checks: </span>{p.check}{p.judge && live?.judge.using && ` Judged by ${live.judge.using}.`}</p>}
                   <CodeReveal code={p.code} label="rule spec" />
                 </div>
               )}

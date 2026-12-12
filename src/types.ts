@@ -11,6 +11,7 @@ export type ThemeId = "black" | "white" | "blossom" | "custom";
 export type ViewId =
   | "chat"
   | "overview"
+  | "inbox"
   | "analytics"
   | "agents"
   | "prompts"

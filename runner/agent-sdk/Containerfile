@@ -15,7 +15,7 @@ RUN npm ci --omit=dev --no-audit --no-fund && npm cache clean --force
 # as `claude`. The SDK and the Claude Code runtime run the same version.
 RUN cli="$(ls -d node_modules/@anthropic-ai/claude-agent-sdk-linux-*/claude | grep -v musl | head -n1)" \
  && test -x "$cli" && ln -s "/opt/kalypso/runner/$cli" /usr/local/bin/claude && claude --version
-COPY runner.mjs claude-code.mjs claude-common.mjs kx-hook.mjs openai.mjs kx-secret.mjs kx-agent.mjs session.mjs context.mjs ./
+COPY runner.mjs claude-code.mjs claude-common.mjs kx-hook.mjs openai.mjs kx-secret.mjs kx-agent.mjs session.mjs context.mjs mcp.mjs responses.mjs ./
 RUN ln -s /opt/kalypso/runner/kx-secret.mjs /usr/local/bin/kx-secret && ln -s /opt/kalypso/runner/kx-agent.mjs /usr/local/bin/kx-agent && ln -s /opt/kalypso/runner/kx-agent.mjs /usr/local/bin/kx && chmod 755 kx-secret.mjs kx-agent.mjs
 
 LABEL org.opencontainers.image.title="KALYPSO agent runner" \

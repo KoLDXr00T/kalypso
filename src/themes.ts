@@ -9,7 +9,7 @@ export interface ThemeMeta {
   accent?: string;
 }
 
-// The tokens themselves live in styles.css under [data-theme="..."].
+// The tokens themselves live in styles.css under [data-kalypso-theme="..."].
 export const themes: ThemeMeta[] = [
   { id: "black", label: "Black", hint: "Black background, grey accent", swatch: ["#000000", "#ffffff", "#dddedf"], accent: "#dddedf" },
   { id: "white", label: "White", hint: "White background, black accent", swatch: ["#ffffff", "#000000", "#1a1a1a"], accent: "#1a1a1a" },

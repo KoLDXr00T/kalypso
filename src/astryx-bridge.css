@@ -1,0 +1,80 @@
+/* Astryx components read their own tokens. Point them at KALYPSO's theme
+   variables so every built-in and custom theme (styles.css, appearance.ts)
+   styles them too. Astryx ships its CSS in cascade layers, so these
+   unlayered rules win over the neutral theme's values. */
+[data-astryx-theme]:not(.astryx-look > *) {
+  color-scheme: inherit; /* follow the app's theme, not the OS */
+  --font-family-body: var(--font);
+  --font-family-heading: var(--font);
+  --font-family-code: var(--mono);
+  --font-size-base: 13px;
+
+  --color-background-body: var(--bg);
+  --color-background-surface: var(--surface);
+  --color-background-card: var(--surface-2);
+  --color-background-muted: var(--hover);
+  --color-border: var(--border);
+  --color-border-control: var(--border-strong);
+  --color-border-emphasized: var(--border-strong);
+  --color-text-primary: var(--text);
+  --color-text-secondary: var(--text-2);
+  --color-text-accent: var(--accent-hi);
+  --color-accent: var(--accent);
+  --color-on-accent: var(--accent-fg);
+  --color-neutral: var(--card-2);
+  --color-icon-primary: var(--text);
+  --color-icon-secondary: var(--text-2);
+  --color-text-disabled: var(--text-3);
+  --color-background-popover: var(--surface-2);
+  --color-overlay: var(--overlay);
+
+  --radius-inner: var(--radius-sm);
+  --radius-element: var(--radius);
+  --radius-container: calc(var(--radius) + 4px);
+}
+
+/* An Astryx style (components/AstryxLook.tsx): the reverse of the bridge
+   above. KALYPSO's variables take the Astryx theme's values, so the whole
+   app follows it. Derived variables are declared again here because
+   custom properties resolve where they are declared (:root otherwise). */
+.astryx-look { display: contents; }
+.astryx-look > [data-astryx-theme] {
+  display: contents;
+  --bg: var(--color-background-body);
+  --page-bg: var(--bg);
+  --surface: var(--color-background-surface);
+  --surface-2: var(--color-background-card);
+  --hover: var(--color-background-muted);
+  --border: var(--color-border);
+  --border-strong: var(--color-border-emphasized);
+  --text: var(--color-text-primary);
+  --text-2: var(--color-text-secondary);
+  --text-3: color-mix(in srgb, var(--text) 45%, var(--bg));
+  --accent: var(--color-accent);
+  --accent-fg: var(--color-on-accent);
+  --font: var(--font-family-body);
+  --mono: var(--font-family-code);
+  --radius: var(--radius-element);
+  --radius-sm: var(--radius-inner);
+  --card: color-mix(in srgb, var(--text) 5%, var(--page-bg));
+  --card-2: color-mix(in srgb, var(--text) 8%, var(--page-bg));
+  --card-3: color-mix(in srgb, var(--text) 11%, var(--page-bg));
+  --accent-hi: color-mix(in srgb, var(--accent) 62%, var(--text));
+  --accent-soft: color-mix(in srgb, var(--accent) 18%, transparent);
+  --ok: var(--accent-hi);
+  --warn: var(--text-2);
+  --err: var(--text);
+  --ok-soft: color-mix(in srgb, var(--ok) 12%, transparent);
+  --warn-soft: color-mix(in srgb, var(--warn) 12%, transparent);
+  --err-soft: color-mix(in srgb, var(--err) 12%, transparent);
+}
+/* The shell paints the page; give it the theme's colour and font. */
+.astryx-look .shell { background: var(--bg); color: var(--text); font-family: var(--font); }
+.astryx-look .sidebar { --nav-hover: color-mix(in srgb, var(--text) 5%, var(--surface-2)); --nav-active: color-mix(in srgb, var(--text) 9%, var(--surface-2)); }
+
+/* The Astryx sidebar paints itself; the aside keeps only its place in the layout. */
+.sidebar.astryx { padding: 0; overflow: hidden; }
+.sidebar.astryx .astryx-side-nav { width: 100%; height: 100%; }
+.nav-ico { display: inline-flex; }
+.sidebar.astryx .astryx-ns { padding: 4px 0; }
+.sidebar.astryx .sidebar-me { display: flex; align-items: center; gap: 4px; }

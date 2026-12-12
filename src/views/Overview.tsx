@@ -1,13 +1,20 @@
 import { openSetup } from "./Setup";
-import { useEffect, useState } from "react";
 import { Bot, Boxes, Cable, Check, ChevronRight, KanbanSquare, KeyRound, ShieldCheck, SquareTerminal, type LucideIcon } from "lucide-react";
 import { useNamespaced, useStore } from "../store";
-import { PageHead } from "../components/ui";
+import { ClickableCard } from "@astryxdesign/core/ClickableCard";
+import { Card } from "@astryxdesign/core/Card";
+import { Button } from "@astryxdesign/core/Button";
+import { Heading } from "@astryxdesign/core/Heading";
+import { Text } from "@astryxdesign/core/Text";
+import { Grid } from "@astryxdesign/core/Grid";
+import { Icon } from "@astryxdesign/core/Icon";
+import { HStack, VStack } from "@astryxdesign/core/Stack";
 import { ContributionGraph } from "../components/ContributionGraph";
-import { api, isLive, openUrl, useBudgetOverview } from "../backend";
+import { isLive, openUrl, useBudgetOverview } from "../backend";
 import { BudgetBlocks } from "./Budget";
 import type { ViewId } from "../types";
 import { useChanges } from "../changesData";
+import { engineDown, useEngine } from "../engine";
 
 // Quick actions open the target page with its create form already showing.
 const ACTIONS: { view: ViewId | "terminal"; label: string; hint: string; icon: LucideIcon; compose: boolean }[] = [
@@ -30,27 +37,34 @@ export function Overview() {
   const { overview: budget } = useBudgetOverview(state.ns);
 
   return (
-    <>
-      <PageHead title="Today" subtitle={namespace?.description} />
-      <BudgetBlocks overview={budget} />
+    <VStack gap={6}>
+        <HStack gap={4}>
+          <VStack gap={1}>
+            <Heading level={1}>Today</Heading>
+            {namespace?.description && <Text color="secondary">{namespace.description}</Text>}
+          </VStack>
+        </HStack>
+        <BudgetBlocks overview={budget} />
 
-      <div className="actions">
-        {ACTIONS.map(({ view, label, hint, icon: Icon, compose }) => (
-          <button key={label} className="action" onClick={() => dispatch(view === "terminal" ? { type: "openTool", tool: "terminal" } : { type: "view", view, compose })}>
-            <span className="action-icon"><Icon size={16} /></span>
-            <span style={{ minWidth: 0 }}>
-              <span className="action-label">{label}</span>
-              <span className="action-hint clip">{hint}</span>
-            </span>
-          </button>
-        ))}
-      </div>
+        <Grid columns={{ minWidth: 220, repeat: "fill" }} gap={3}>
+          {ACTIONS.map(({ view, label, hint, icon, compose }) => (
+            <ClickableCard key={label} label={label} padding={4} onClick={() => dispatch(view === "terminal" ? { type: "openTool", tool: "terminal" } : { type: "view", view, compose })}>
+              <HStack gap={3}>
+                <Icon icon={icon} size="md" color="secondary" />
+                <VStack gap={0.5}>
+                  <Text weight="semibold">{label}</Text>
+                  <Text type="supporting" color="secondary" maxLines={1}>{hint}</Text>
+                </VStack>
+              </HStack>
+            </ClickableCard>
+          ))}
+        </Grid>
 
-      {isLive() && <GettingStarted />}
-      {/* The year of commits: sample history in the preview, GitHub through the core in the app (#29). */}
-      {!isLive() && <ContributionGraph commits={nsCommits} seed={state.ns.length * 131 + 7} />}
-      {isLive() && changes && changes.contributions.length > 0 && <ContributionGraph commits={[]} seed={0} history={false} counts={changes.contributions} />}
-    </>
+        {isLive() && <GettingStarted />}
+        {/* The year of commits: sample history in the preview, GitHub through the core in the app (#29). */}
+        {!isLive() && <ContributionGraph commits={nsCommits} seed={state.ns.length * 131 + 7} />}
+        {isLive() && changes && changes.contributions.length > 0 && <ContributionGraph commits={[]} seed={0} history={false} counts={changes.contributions} />}
+    </VStack>
   );
 }
 
@@ -58,14 +72,14 @@ export function Overview() {
 function GettingStarted() {
   const { state, dispatch } = useStore();
   const { sandboxes, agents, secrets, policies } = useNamespaced();
-  const [engine, setEngine] = useState<string | null>(null);
-  useEffect(() => { api.coreInfo().then((c) => setEngine(c?.runtime ?? "none")).catch(() => setEngine("none")); }, []);
+  const engine = useEngine();
+  const connected = !!engine && !engineDown(engine);
 
   const steps: { done: boolean; title: string; hint: string; go: () => void; cta: string }[] = [
     {
-      done: !!engine && engine !== "none",
+      done: connected,
       title: "Connect a container engine",
-      hint: engine && engine !== "none" ? `${engine[0].toUpperCase()}${engine.slice(1)} is connected.` : "Install and start Docker or Podman. KALYPSO finds it on its own.",
+      hint: engine === "starting" ? "Starting Podman…" : connected ? `${engine[0].toUpperCase()}${engine.slice(1)} is connected.` : "Install and start Docker or Podman. KALYPSO finds it on its own.",
       go: () => openUrl("https://podman-desktop.io/downloads"), cta: "Get Podman",
     },
     {
@@ -97,14 +111,13 @@ function GettingStarted() {
   if (engine === null || left === 0) return null;
 
   return (
-    <section className="card getting-started" aria-label="Getting started">
-      <div className="card-head">
-        <span className="card-title">Getting started in {state.ns}</span>
-        <span className="row" style={{ gap: 10 }}>
-          <span className="faint small">{steps.length - left} of {steps.length} done</span>
-          <button className="btn sm" onClick={openSetup}>Open setup</button>
-        </span>
-      </div>
+    <Card padding={5}>
+      <HStack gap={3}>
+        <Heading level={3}>Getting started in {state.ns}</Heading>
+        <span className="spacer" />
+        <Text type="supporting" color="secondary">{steps.length - left} of {steps.length} done</Text>
+        <Button size="sm" label="Open setup" onClick={openSetup} />
+      </HStack>
       <ol className="gs-steps">
         {steps.map((s, i) => (
           <li key={s.title} className={s.done ? "done" : ""}>
@@ -113,10 +126,10 @@ function GettingStarted() {
               <div>{s.title}</div>
               <div className="faint small">{s.hint}</div>
             </div>
-            {!s.done && <button className="btn sm" onClick={s.go}>{s.cta} <ChevronRight size={13} /></button>}
+            {!s.done && <Button size="sm" variant="ghost" label={s.cta} endContent={<Icon icon={ChevronRight} size="sm" />} onClick={s.go} />}
           </li>
         ))}
       </ol>
-    </section>
+    </Card>
   );
 }

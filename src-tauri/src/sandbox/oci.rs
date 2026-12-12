@@ -41,6 +41,8 @@ pub struct OciProvider {
 /// the host's sandbox gateway port. Pinned, so it can't change under us.
 pub const RELAY_IMAGE: &str = "docker.io/alpine/socat:1.8.0.3";
 const RELAY_PORT: u16 = 8080;
+/// Without it, a relay that can't get through to the host waits minutes before giving up.
+const CONNECT_TIMEOUT: &str = ",connect-timeout=5";
 
 impl OciProvider {
     /// Find a reachable engine: `DOCKER_HOST` first, then the usual places Docker,
@@ -83,7 +85,9 @@ impl OciProvider {
         let same_port = current
             .as_ref()
             .and_then(|i| i.config.as_ref()?.labels.as_ref()?.get("kalypso.gw_port").cloned())
-            .is_some_and(|p| p == port.to_string());
+            .is_some_and(|p| p == port.to_string())
+            // A relay from an older KALYPSO has no connect timeout (#196): replace it.
+            && current.as_ref().and_then(|i| i.config.as_ref()?.cmd.as_ref()?.last()).is_some_and(|c| c.ends_with(CONNECT_TIMEOUT));
         let mut fresh = false;
         match current {
             Some(info) if same_port => {
@@ -119,7 +123,10 @@ impl OciProvider {
                 };
                 let config = |limits: bool| Config {
                     image: Some(RELAY_IMAGE.to_string()),
-                    cmd: Some(vec![format!("TCP-LISTEN:{RELAY_PORT},fork,reuseaddr,max-children=128"), format!("TCP:host.kalypso:{port}")]),
+                    cmd: Some(vec![
+                        format!("TCP-LISTEN:{RELAY_PORT},fork,reuseaddr,max-children=128"),
+                        format!("TCP:host.kalypso:{port}{CONNECT_TIMEOUT}"),
+                    ]),
                     labels: Some(labels.clone()),
                     host_config: Some(host(limits)),
                     ..Default::default()
@@ -144,7 +151,48 @@ impl OciProvider {
                 self.join_relay(ns, &n).await?;
             }
         }
+        self.bridge_host(&name).await;
         Ok(())
+    }
+
+    /// On Windows, make KALYPSO's ports reachable from the engine's VM (#196). The relay knows
+    /// best which address it dials, so ask it, and listen there if it is one of ours.
+    async fn bridge_host(&self, relay: &str) {
+        if !cfg!(windows) {
+            return;
+        }
+        let hosts = match self.run_in(relay, &["cat", "/etc/hosts"], false).await {
+            Ok((0, out)) => out,
+            _ => return, // No relay yet, or not running: starting it comes back here.
+        };
+        let Some(ip) = host_gateway_ip(&hosts) else { return };
+        // Asking Windows which adapter has the address starts PowerShell (a second or two), and
+        // this runs on every sandbox start: ask once per address.
+        static ON_WSL: std::sync::Mutex<Option<std::collections::HashMap<std::net::IpAddr, bool>>> = std::sync::Mutex::new(None);
+        let known = ON_WSL.lock().unwrap().as_ref().and_then(|m| m.get(&ip).copied());
+        let on_wsl = match known {
+            Some(v) => v,
+            None => {
+                let v = super::host_bridge::on_wsl_adapter(ip).await;
+                ON_WSL.lock().unwrap().get_or_insert_with(Default::default).insert(ip, v);
+                v
+            }
+        };
+        // Any other address is either the engine's own, which it forwards to loopback itself, or
+        // one that other computers may reach.
+        if !on_wsl {
+            tracing::info!(%ip, "the engine's host address isn't the WSL adapter's; not listening there");
+            return;
+        }
+        for port in [crate::gateway::sandbox_port(), crate::egress::tcp_port()].into_iter().flatten() {
+            match super::host_bridge::open(ip, port).await {
+                Ok(()) => {}
+                Err(e) => tracing::warn!(
+                    %ip, port, error = %e,
+                    "sandboxes may not reach KALYPSO; turn on user-mode networking: podman machine set --user-mode-networking"
+                ),
+            }
+        }
     }
 
     /// Put the relay on a sandbox's gateway network, as `gateway.kalypso`.
@@ -181,7 +229,7 @@ impl OciProvider {
         let unix = if self.vm { None } else { crate::egress::socket_dir().cloned() };
         let target = match (&unix, crate::egress::tcp_port()) {
             (Some(dir), _) => format!("unix:{}", dir.display()),
-            (None, Some(port)) => format!("tcp:{port}"),
+            (None, Some(port)) => format!("tcp:{port}{CONNECT_TIMEOUT}"),
             (None, None) => {
                 return Err(KalypsoError::Runtime(
                     "the egress proxy isn't running, so internet sandboxes can't start; restart KALYPSO".into(),
@@ -224,7 +272,7 @@ impl OciProvider {
                 }]),
             ),
             None => (
-                format!("TCP:host.kalypso:{}", crate::egress::tcp_port().unwrap_or_default()),
+                format!("TCP:host.kalypso:{}{CONNECT_TIMEOUT}", crate::egress::tcp_port().unwrap_or_default()),
                 "bridge".to_string(),
                 Some(vec!["host.kalypso:host-gateway".to_string()]),
                 None,
@@ -279,6 +327,35 @@ impl OciProvider {
         Ok(())
     }
 
+    /// Run a command in a container and collect its output.
+    async fn run_in(&self, container: &str, cmd: &[&str], detach: bool) -> Result<(i64, String)> {
+        let created = self
+            .docker
+            .create_exec(
+                container,
+                CreateExecOptions {
+                    cmd: Some(cmd.to_vec()),
+                    user: Some(EXEC_USER),
+                    attach_stdout: Some(!detach),
+                    attach_stderr: Some(!detach),
+                    ..Default::default()
+                },
+            )
+            .await
+            .map_err(rt_err)?;
+        let mut out = String::new();
+        match self.docker.start_exec(&created.id, Some(StartExecOptions { detach, ..Default::default() })).await.map_err(rt_err)? {
+            StartExecResults::Attached { mut output, .. } => {
+                while let Some(chunk) = output.next().await {
+                    out.push_str(&chunk.map_err(rt_err)?.to_string());
+                }
+            }
+            StartExecResults::Detached => return Ok((0, out)),
+        }
+        let code = self.docker.inspect_exec(&created.id).await.map_err(rt_err)?.exit_code.unwrap_or(-1);
+        Ok((code, out))
+    }
+
     async fn pull(&self, image: &str) -> Result<()> {
         if self.docker.inspect_image(image).await.is_ok() {
             return Ok(());
@@ -317,6 +394,8 @@ impl SandboxProvider for OciProvider {
 
     /// The namespace's internal network: sandboxes on it can reach each other but nothing else.
     async fn prepare_namespace(&self, ns: &str) -> Result<()> {
+        // A relay that kept running while KALYPSO was closed needs its way in again.
+        self.bridge_host(&relay_name(ns)).await;
         let name = network_name(ns);
         if self.docker.inspect_network::<String>(&name, None).await.is_ok() {
             return Ok(());
@@ -516,32 +595,12 @@ impl SandboxProvider for OciProvider {
         })
     }
 
+    async fn alive(&self) -> bool {
+        matches!(tokio::time::timeout(std::time::Duration::from_secs(5), self.docker.ping()).await, Ok(Ok(_)))
+    }
+
     async fn exec(&self, ns: &str, id: &str, cmd: &[&str], detach: bool) -> Result<(i64, String)> {
-        let created = self
-            .docker
-            .create_exec(
-                &container_name(ns, id),
-                CreateExecOptions {
-                    cmd: Some(cmd.to_vec()),
-                    user: Some(EXEC_USER),
-                    attach_stdout: Some(!detach),
-                    attach_stderr: Some(!detach),
-                    ..Default::default()
-                },
-            )
-            .await
-            .map_err(rt_err)?;
-        let mut out = String::new();
-        match self.docker.start_exec(&created.id, Some(StartExecOptions { detach, ..Default::default() })).await.map_err(rt_err)? {
-            StartExecResults::Attached { mut output, .. } => {
-                while let Some(chunk) = output.next().await {
-                    out.push_str(&chunk.map_err(rt_err)?.to_string());
-                }
-            }
-            StartExecResults::Detached => return Ok((0, out)),
-        }
-        let code = self.docker.inspect_exec(&created.id).await.map_err(rt_err)?.exit_code.unwrap_or(-1);
-        Ok((code, out))
+        self.run_in(&container_name(ns, id), cmd, detach).await
     }
 
     async fn exec_with_stdin(&self, ns: &str, id: &str, cmd: &[&str], input: &[u8]) -> Result<i64> {
@@ -822,21 +881,56 @@ pub fn podman_bin() -> Option<std::path::PathBuf> {
     known.iter().map(std::path::PathBuf::from).find(|p| p.is_file())
 }
 
-/// The API endpoints of running Podman machines (macOS, Windows, and Linux with a machine),
-/// as Podman itself reports them: whatever the machine is called and wherever its socket is.
-async fn podman_machine_endpoints() -> Vec<String> {
-    let Some(bin) = podman_bin() else { return vec![] };
-    let mut cmd = tokio::process::Command::new(bin);
-    cmd.args(["machine", "inspect"]).stdin(std::process::Stdio::null()).stderr(std::process::Stdio::null());
+/// Run `podman machine …`; `None` when there's no podman or it doesn't finish in time.
+async fn podman_machine(args: &[&str], limit: std::time::Duration) -> Option<std::process::Output> {
+    let mut cmd = tokio::process::Command::new(podman_bin()?);
+    cmd.arg("machine").args(args).stdin(std::process::Stdio::null()).kill_on_drop(true);
     #[cfg(windows)]
     {
         // No console window flashing up from a GUI app.
         cmd.creation_flags(0x0800_0000);
     }
-    let Ok(Ok(out)) = tokio::time::timeout(std::time::Duration::from_secs(5), cmd.output()).await else { return vec![] };
-    let Ok(machines) = serde_json::from_slice::<serde_json::Value>(&out.stdout) else { return vec![] };
+    tokio::time::timeout(limit, cmd.output()).await.ok()?.ok()
+}
+
+/// The default Podman machine, as `podman machine inspect` describes it.
+async fn podman_machines() -> Vec<serde_json::Value> {
+    let Some(out) = podman_machine(&["inspect"], std::time::Duration::from_secs(5)).await else { return vec![] };
+    serde_json::from_slice(&out.stdout).unwrap_or_default()
+}
+
+/// Whether the default Podman machine exists and is stopped (#194). On Linux Podman needs none.
+pub async fn podman_machine_stopped() -> bool {
+    !cfg!(target_os = "linux") && podman_machines().await.first().is_some_and(is_stopped)
+}
+
+fn is_stopped(machine: &serde_json::Value) -> bool {
+    machine.get("State").and_then(|s| s.as_str()) == Some("stopped")
+}
+
+/// Start the default Podman machine and wait until it is up.
+pub async fn start_podman_machine() -> Result<()> {
+    match podman_machine(&["start"], std::time::Duration::from_secs(180)).await {
+        Some(out) if out.status.success() => Ok(()),
+        Some(out) => Err(KalypsoError::Runtime(format!("podman machine start: {}", String::from_utf8_lossy(&out.stderr).trim()))),
+        None => Err(KalypsoError::Runtime("podman machine start didn't finish".into())),
+    }
+}
+
+/// The address `host.kalypso` has in a container's hosts file.
+fn host_gateway_ip(hosts: &str) -> Option<std::net::IpAddr> {
+    hosts.lines().find_map(|l| {
+        let mut words = l.split('#').next()?.split_whitespace();
+        let ip = words.next()?.parse().ok()?;
+        words.any(|w| w == "host.kalypso").then_some(ip)
+    })
+}
+
+/// The API endpoints of running Podman machines (macOS, Windows, and Linux with a machine),
+/// as Podman itself reports them: whatever the machine is called and wherever its socket is.
+async fn podman_machine_endpoints() -> Vec<String> {
     let mut found = Vec::new();
-    for m in machines.as_array().into_iter().flatten() {
+    for m in podman_machines().await {
         if m.get("State").and_then(|s| s.as_str()).is_some_and(|s| s != "running") {
             continue;
         }
@@ -982,6 +1076,21 @@ mod tests {
         assert_eq!(kind_of("unix:///run/user/1000/podman/podman.sock"), "podman");
         assert_eq!(kind_of("npipe:////./pipe/docker_engine"), "docker");
         assert!(connect("ftp://nope").is_none());
+    }
+
+    #[test]
+    fn finds_the_address_a_relay_dials() {
+        let hosts = "127.0.0.1\tlocalhost\n# 10.0.0.9 host.kalypso\n172.28.80.1\thost.kalypso host.docker.internal\n";
+        assert_eq!(host_gateway_ip(hosts), Some("172.28.80.1".parse().unwrap()));
+        assert_eq!(host_gateway_ip("127.0.0.1 localhost\n"), None);
+    }
+
+    #[test]
+    fn only_a_stopped_machine_is_started() {
+        assert!(is_stopped(&serde_json::json!({ "Name": "podman-machine-default", "State": "stopped" })));
+        for m in [serde_json::json!({ "State": "running" }), serde_json::json!({ "State": "starting" }), serde_json::json!({})] {
+            assert!(!is_stopped(&m), "{m}");
+        }
     }
 
     #[test]

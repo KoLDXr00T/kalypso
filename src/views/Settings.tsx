@@ -7,7 +7,8 @@ import { useCallback, useEffect, useState } from "react";
 import { api, errorMessage, isLive } from "../backend";
 import type { AuditEntry } from "../bindings/AuditEntry";
 import { Check, Cpu, Database, Palette, RefreshCw, ScrollText, SlidersHorizontal, User } from "lucide-react";
-import { ProvidersSection } from "../components/Providers";
+import { ProvidersSection, modelLabel, useModelChoices, useProviders } from "../components/Providers";
+import type { JudgeStatus } from "../bindings/JudgeStatus";
 import { DataSettings } from "../components/DataSettings";
 import "../styles/pages.css";
 import { DEFAULT_APPEARANCE, useStore, useToast, type Action } from "../store";
@@ -15,6 +16,7 @@ import { PRESETS, currentPreset, presetPatch, themePatch, themes } from "../them
 import { ACCENTS, FONTS, bestText, fixAccent, fontFamily, themeChecks } from "../appearance";
 import { Field, PageHead, Toggle, modKey, useErrors } from "../components/ui";
 import { NAV } from "../components/Sidebar";
+import { STYLES, useStyle } from "../components/AstryxLook";
 import { APPROVAL_TIMEOUTS, DEFAULT_PREFS, SCROLLBACK, TERM_FONT_SIZES, formatDateTime, formatTime, fromDb, timeZones, type Prefs } from "../prefs";
 import { ColorPicker } from "../components/ColorPicker";
 import { BrandIcon, providerIcon, providerLabel } from "./Auth";
@@ -86,6 +88,32 @@ export function SettingsView() {
   );
 }
 
+/** Which model checks this namespace's plain-language policies (#91). */
+function JudgeSetting() {
+  const { state } = useStore();
+  const toast = useToast();
+  const [judge, setJudge] = useState<JudgeStatus | null>(null);
+  useEffect(() => { setJudge(null); api.policyJudge(state.ns).then(setJudge).catch(() => {}); }, [state.ns]);
+  const { connected } = useProviders();
+  const choices = useModelChoices(connected);
+  const listed = choices.some((c) => c.models.some((m) => m.id === judge?.model));
+  const pick = (model: string) => api.policyJudgeSet(state.ns, model).then(setJudge).catch((e) => toast(errorMessage(e), "err"));
+  return (
+    <Setting title="Policy judge" desc={`The model that checks plain-language policies in ${state.ns}. A small, fast one is best: it runs before every call they cover.${judge?.problem ? ` Not working now: ${judge.problem}.` : ""}`}>
+      <select className="select" value={judge?.model ?? ""} disabled={!judge} onChange={(e) => pick(e.target.value)} style={{ width: 200 }} aria-label="Policy judge">
+        <option value="">{judge && !judge.model && judge.using ? `Default (${modelLabel(judge.using)})` : "Default"}</option>
+        {judge?.model && !listed && <option value={judge.model}>{judge.model}</option>}
+        {choices.map((c) => (
+          <optgroup key={c.provider.id} label={c.provider.name}>
+            {c.loading && <option disabled>Loading models…</option>}
+            {c.models.map((m) => <option key={m.id} value={m.id}>{m.label}</option>)}
+          </optgroup>
+        ))}
+      </select>
+    </Setting>
+  );
+}
+
 function Preferences() {
   const { state, dispatch } = useStore();
   const toast = useToast();
@@ -132,6 +160,13 @@ function Preferences() {
           <select className="select" value={p.approvalTimeoutMin} onChange={(e) => set({ approvalTimeoutMin: +e.target.value })} style={{ width: 200 }}>
             {APPROVAL_TIMEOUTS.map((m) => <option key={m} value={m}>{m === 1 ? "1 minute" : m === 60 ? "1 hour" : `${m} minutes`}</option>)}
           </select>
+        </Setting>
+        <Setting title="Start Podman" desc="On Windows and macOS, start Podman's machine when KALYPSO opens and no container engine is running.">
+          <Toggle on={p.startPodman} onChange={(v) => set({ startPodman: v })} label="Start Podman" />
+        </Setting>
+        {live && <JudgeSetting />}
+        <Setting title="Refresh model prices" desc="Once a day, download LiteLLM's public price list from GitHub, so new models count toward budgets. Your pricing.toml still wins.">
+          <Toggle on={p.refreshPrices} onChange={(v) => set({ refreshPrices: v })} label="Refresh model prices" />
         </Setting>
         <Setting title="Show code by default" desc="When off, configs, manifests and policy specs stay hidden until you open them.">
           <Toggle on={state.showCode} onChange={(v) => dispatch({ type: "showCode", value: v })} label="Show code by default" />
@@ -213,9 +248,27 @@ function AppearanceSection() {
   const toast = useToast();
   const a = state.appearance;
   const set = (patch: Partial<Appearance>) => dispatch({ type: "appearance", patch });
+  const [style, setStyle] = useStyle();
 
   return (
     <div style={{ display: "flex", flexDirection: "column", gap: 22 }}>
+      <div className="field">
+        Style
+        <div className="grid" style={{ gridTemplateColumns: "repeat(2, minmax(0, 1fr))", gap: 8 }}>
+          {STYLES.map((st) => (
+            <button key={st.id} className="tile" aria-pressed={style === st.id} onClick={() => setStyle(st.id)} style={{ borderColor: style === st.id ? "var(--accent-hi)" : undefined }}>
+              <div>
+                <div style={{ fontWeight: 500, color: "var(--text)" }}>{st.label}</div>
+                <div className="faint small">{st.hint}</div>
+              </div>
+              <span className="spacer" />
+              {style === st.id && <Check size={15} color="var(--accent-hi)" />}
+            </button>
+          ))}
+        </div>
+        <span className="faint small">The Astryx styles keep light or dark from your theme below. Gothic is always dark.</span>
+      </div>
+
       <div className="field">
         Theme
         <div className="grid" style={{ gridTemplateColumns: "repeat(2, minmax(0, 1fr))", gap: 8 }}>

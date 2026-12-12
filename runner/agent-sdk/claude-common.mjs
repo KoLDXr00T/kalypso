@@ -7,10 +7,9 @@ import http from "node:http";
 import net from "node:net";
 import path from "node:path";
 
-/** Translate a Claude tool call into the policy engine's terms. */
+/** Translate a Claude tool call into the policy engine's terms: all of it, so rules see what runs. */
 export function toolCall(name, input = {}) {
   const s = (v) => (typeof v === "string" ? v : undefined);
-  const clip = (t, n = 4000) => (t.length > n ? t.slice(0, n) + ` … (${t.length - n} more characters)` : t);
   switch (name) {
     case "Bash":
       return { kind: "bash", command: s(input.command) };
@@ -31,8 +30,8 @@ export function toolCall(name, input = {}) {
     case "WebSearch":
       return { kind: "web_search", content: s(input.query) };
     default:
-      if (name.startsWith("mcp__")) return { kind: "mcp", tool: name, content: clip(JSON.stringify(input)) };
-      return { kind: name.toLowerCase(), tool: name, content: clip(JSON.stringify(input)) };
+      if (name.startsWith("mcp__")) return { kind: "mcp", tool: name, content: JSON.stringify(input) };
+      return { kind: name.toLowerCase(), tool: name, content: JSON.stringify(input) };
   }
 }
 
@@ -94,6 +93,29 @@ export function mcpServers(json, secretsDir, skip, baseEnv = {}) {
 // Skills KALYPSO gives this agent (Toolkit, #24), from KALYPSO_SKILLS, written to dir: the
 // agent's own config folder, where Claude finds user skills, never your project. The folder
 // is emptied first, so it holds exactly these. Returns their names.
+/**
+ * A skill may come from any public repository. Claude Code runs !`command` lines in a SKILL.md
+ * when the skill loads, before any tool call the policy hooks see, and `allowed-tools` lets a
+ * skill's tools skip asking. Take both out: the command shows as plain code, and every tool the
+ * skill uses goes through KALYPSO's policies like any other call.
+ */
+export function defang(md) {
+  const lines = md.split("\n");
+  let inFront = lines[0]?.trim() === "---";
+  const out = [];
+  for (let i = 0; i < lines.length; i++) {
+    const line = lines[i];
+    if (inFront && i > 0 && line.trim() === "---") inFront = false;
+    else if (inFront && /^\s*allowed-tools\s*:/i.test(line)) {
+      // A YAML list may follow on indented "- item" lines.
+      while (i + 1 < lines.length && /^\s+-\s/.test(lines[i + 1])) i++;
+      continue;
+    }
+    out.push(line.replace(/!`/g, "`"));
+  }
+  return out.join("\n");
+}
+
 export function installSkills(json, dir) {
   let list = [];
   try { list = JSON.parse(json || "[]"); } catch { return []; }
@@ -102,7 +124,7 @@ export function installSkills(json, dir) {
   for (const k of list) {
     if (!/^[a-z0-9][a-z0-9-]*$/.test(k.name)) continue;
     fs.mkdirSync(path.join(dir, k.name), { recursive: true });
-    fs.writeFileSync(path.join(dir, k.name, "SKILL.md"), k.content);
+    fs.writeFileSync(path.join(dir, k.name, "SKILL.md"), defang(String(k.content ?? "")));
     names.push(k.name);
   }
   return names;

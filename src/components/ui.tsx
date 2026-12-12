@@ -1,3 +1,4 @@
+import { isLive } from "../backend";
 import { Logo } from "./Logo";
 import { Component, useEffect, useRef, useState, type ReactNode } from "react";
 import { createPortal } from "react-dom";
@@ -225,10 +226,10 @@ export function AgentFace({ agent, size = 26 }: { agent: { name: string; master?
 
 /**
  * For pages the core doesn't back yet: what you add is kept on this machine, but agents
- * don't act on it until the issue ships. Only shown in the desktop app.
+ * don't act on it until the issue ships. Only shown with a core (desktop app or kalypso-server).
  */
 export function PreviewNote({ children, issue }: { children: ReactNode; issue: number }) {
-  if (!("__TAURI_INTERNALS__" in window)) return null;
+  if (!isLive()) return null;
   return (
     <p className="preview-note">
       {children}{" "}

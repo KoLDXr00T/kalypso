@@ -17,6 +17,7 @@ import http from "node:http";
 import path from "node:path";
 import readline from "node:readline";
 import { installSkills, instructions, mcpServers, openGateway, policyHook } from "./claude-common.mjs";
+import { unreachable } from "./session.mjs";
 
 const SOCK = process.env.KALYPSO_GATEWAY_SOCK || "/run/kalypso/gateway/gateway.sock";
 const KEY_FILE = process.env.KALYPSO_GATEWAY_KEY_FILE || "/run/kalypso/secrets/KALYPSO_GATEWAY_KEY";
@@ -38,6 +39,8 @@ try {
 } catch (e) {
   fail(e.message);
 }
+const offline = await unreachable(gw.target);
+if (offline) fail(offline);
 
 // The hook runs as its own process for each tool call; it reaches this one on a loopback port,
 // with a token so nothing else can post to it.
@@ -170,6 +173,10 @@ readline.createInterface({ input: claude.stdout }).on("line", (line) => {
     return;
   }
   if (m.type === "system" && m.subtype === "init" && m.session_id) fs.writeFileSync(sessionFile, m.session_id);
+  if (m.type === "system" && m.subtype === "init" && m.mcp_servers?.length) {
+    const count = (name) => (m.tools ?? []).filter((t) => t.startsWith(`mcp__${name}__`)).length;
+    emit({ t: "mcp", text: JSON.stringify(m.mcp_servers.map((s) => ({ name: s.name, ok: s.status === "connected", tools: count(s.name), ...(s.status === "connected" ? {} : { error: s.status }) }))) });
+  }
   if (m.type === "system" && m.subtype === "api_retry" && (m.error_status === 401 || m.error_status === 403)) {
     // A refused key won't fix itself: say so at once instead of retrying for minutes.
     emit({ t: "error", text: `The model provider refused KALYPSO's request (${m.error_status}). Check the provider key in the Vault page (gateway scope), for example ANTHROPIC_API_KEY.` });
@@ -209,5 +216,6 @@ claude.on("exit", (code, signal) => {
   hooks.close();
   gw.shim?.close();
   if (code && !refused) emit({ t: "error", text: `Claude Code stopped (exit ${code}).` });
-  process.exit(refused ? 3 : code ?? (signal ? 1 : 0));
+  // 64 means "this image has no runner" to the supervisor, which then stops retrying: never pass it on.
+  process.exit(refused ? 3 : code === 64 ? 1 : code ?? (signal ? 1 : 0));
 });

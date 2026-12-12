@@ -51,6 +51,25 @@ pub struct AgentDelta {
     pub text: String,
 }
 
+/// One MCP server, as an agent's runner reports it: whether it answers `tools/list`.
+#[derive(Debug, Clone, PartialEq, Serialize, serde::Deserialize, TS)]
+#[ts(export)]
+pub struct McpStatus {
+    pub name: String,
+    pub ok: bool,
+    pub tools: u32,
+    #[serde(default)]
+    pub error: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, TS)]
+#[ts(export)]
+pub struct McpHealth {
+    /// The agent it runs for.
+    pub agent: String,
+    pub status: McpStatus,
+}
+
 /// A running (or restarting) agent.
 struct Live {
     ns: String,
@@ -75,6 +94,8 @@ pub struct Supervisor {
     /// Kept apart from `updates`, so a burst of tokens can never push a stored event out of a
     /// slow listener's queue.
     deltas: tokio::sync::broadcast::Sender<AgentDelta>,
+    /// How running agents' MCP servers are doing, by agent (#25).
+    mcp: Mutex<HashMap<String, Vec<McpStatus>>>,
     backoff: Duration,
 }
 
@@ -92,8 +113,21 @@ impl Supervisor {
             live: Mutex::default(),
             updates: tokio::sync::broadcast::channel(512).0,
             deltas: tokio::sync::broadcast::channel(256).0,
+            mcp: Mutex::default(),
             backoff,
         })
+    }
+
+    /// How the namespace's MCP servers are doing, as its running agents see them.
+    pub fn mcp_health(&self, ns: &str) -> Result<Vec<McpHealth>> {
+        let seen = self.mcp.lock().unwrap();
+        Ok(super::list(&self.db, ns)?
+            .into_iter()
+            .flat_map(|a| {
+                let servers = seen.get(&a.id).cloned().unwrap_or_default();
+                servers.into_iter().map(move |status| McpHealth { agent: a.name.clone(), status })
+            })
+            .collect())
     }
 
     pub fn subscribe(&self) -> tokio::sync::broadcast::Receiver<AgentUpdate> {
@@ -261,6 +295,12 @@ impl Supervisor {
                     let _ = self.deltas.send(d);
                     continue;
                 }
+                if ev.kind == "mcp" {
+                    if let Ok(servers) = serde_json::from_str(&ev.text) {
+                        self.mcp.lock().unwrap().insert(agent.id.clone(), servers);
+                    }
+                    continue;
+                }
                 last = self.event(&agent, &run_id, ev.kind, &ev.text).unwrap_or(last);
                 // A finished task leaves the agent running, waiting for the next message.
                 if ev.kind == "result" {
@@ -268,6 +308,7 @@ impl Supervisor {
                 }
             }
             *live.input.lock().await = None;
+            self.mcp.lock().unwrap().remove(&agent.id);
 
             // The engine may need a moment to report the exit code.
             let mut code = None;
@@ -296,6 +337,17 @@ impl Supervisor {
 
             if stopping {
                 self.status(&agent, "stopped", &reason);
+                break;
+            }
+            // A command agent's own exit code 64 means whatever its author meant by it.
+            if code == Some(runtime::NO_RUNNER) && agent.runtime != "command" {
+                let sb = sandbox::get(&self.db, &agent.ns, &live.sandbox_id).ok();
+                let (name, image) = sb.map(|s| (s.name, s.image)).unwrap_or_default();
+                let why = format!(
+                    "its sandbox {name} runs {image}, which has no agent runner for it. Use a sandbox made from {}, or an image built FROM it",
+                    runtime::RUNNER_IMAGE
+                );
+                self.status(&agent, "failed", &why);
                 break;
             }
             let restart = match agent.restart.as_str() {
@@ -580,6 +632,31 @@ mod tests {
         async fn done(self) {
             sandbox::remove(&self.db, &self.rt, &self.ns, &self.sb).await.unwrap();
         }
+    }
+
+    /// #195: an image without the runner fails once, with the reason, instead of crash-looping.
+    #[tokio::test]
+    async fn an_image_without_the_runner_is_not_retried() {
+        let Some(e) = env().await else { return };
+        let new = NewAgent {
+            name: "lost".into(),
+            role: None,
+            runtime: "openai-compat".into(),
+            model: Some("ollama/llama3.1".into()),
+            sandbox_id: Some(e.sb.clone()),
+            command: None,
+            max_turns: None,
+            restart: Some("always".into()),
+            max_restarts: Some(3),
+            repo: None,
+            repo_account: None,
+            effort: None,
+        };
+        let a = agent::create(&e.db, &e.ns, new).unwrap();
+        e.sup.start(&e.ns, &a.id).await.unwrap();
+        e.until(&a.id, "failed", "alpine:3.20, which has no agent runner").await;
+        assert_eq!(agent::runs(&e.db, &e.ns, &a.id, 10).unwrap().len(), 1);
+        e.done().await;
     }
 
     /// The acceptance criterion: a killed agent is noticed and handled per its policy.

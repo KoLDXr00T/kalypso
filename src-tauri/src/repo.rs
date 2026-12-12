@@ -197,11 +197,14 @@ pub fn credential_repo(input: &str) -> Option<String> {
     path.filter(|p| p.split('/').count() == 2)
 }
 
-/// Whether a GitHub API path is about `repo`: `/repos/<repo>` or below it.
+/// Whether a decoded GitHub API path, without its query, is about `repo`: `/repos/<repo>` or below
+/// it. Anything a URL parser would read differently from this check is refused: a `%` left after
+/// decoding (an escaped `..` becomes one again), `?`, `#`, backslashes, and control characters,
+/// which parsers drop.
 pub fn api_path_allowed(path: &str, repo: &str) -> bool {
-    let p = path.split('?').next().unwrap_or(path).to_ascii_lowercase();
+    let p = path.to_ascii_lowercase();
     let base = format!("/repos/{}", repo.to_ascii_lowercase());
-    !p.contains("..") && (p == base || p.starts_with(&format!("{base}/")))
+    !p.contains("..") && !p.contains(|c: char| "%?#\\".contains(c) || c.is_control()) && (p == base || p.starts_with(&format!("{base}/")))
 }
 
 #[cfg(test)]
@@ -227,7 +230,10 @@ mod tests {
     #[test]
     fn api_paths() {
         assert!(api_path_allowed("/repos/acme/platform/pulls", "acme/platform"));
-        assert!(api_path_allowed("/repos/Acme/Platform/pulls?state=all", "acme/platform"));
+        assert!(api_path_allowed("/repos/Acme/Platform/contents/a file.md", "acme/platform"));
+        for sneaky in ["%2e%2e/%2e%2e/you/theirs", "%2E./x", "pulls?x=1", "a#b", "..\\x", ".\t./.\t./you/theirs"] {
+            assert!(!api_path_allowed(&format!("/repos/acme/platform/{sneaky}"), "acme/platform"), "{sneaky:?}");
+        }
         assert!(api_path_allowed("/repos/acme/platform", "acme/platform"));
         assert!(!api_path_allowed("/repos/acme/platform-other/pulls", "acme/platform"));
         assert!(!api_path_allowed("/repos/acme/other", "acme/platform"));

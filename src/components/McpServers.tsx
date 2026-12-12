@@ -2,6 +2,7 @@ import { useEffect, useState } from "react";
 import { Pencil, Plug, Plus, Trash2, X } from "lucide-react";
 import { api, errorMessage } from "../backend";
 import type { McpServer } from "../bindings/McpServer";
+import type { McpHealth } from "../bindings/McpHealth";
 import type { McpValue } from "../bindings/McpValue";
 import { useNamespaced, useStore, useToast } from "../store";
 import { EmptyState, Field, Modal, ModalActions, Skeleton, Toggle, useErrors } from "./ui";
@@ -20,6 +21,15 @@ export function McpServers() {
   const [editing, setEditing] = useState<McpServer | "new" | null>(null);
   const load = () => api.mcpList(state.ns).then(setServers).catch((e) => { setServers([]); toast(errorMessage(e), "err"); });
   useEffect(() => { load(); }, [state.ns]);
+  // Running agents ask their servers for their tools every minute (#25).
+  const [health, setHealth] = useState<McpHealth[]>([]);
+  useEffect(() => {
+    const ask = () => api.mcpHealth(state.ns).then(setHealth).catch(() => {});
+    setHealth([]);
+    ask();
+    const t = setInterval(ask, 15_000);
+    return () => clearInterval(t);
+  }, [state.ns]);
 
   const who = (s: McpServer) =>
     s.scope === "all" ? "Every agent" : s.scope === "master" ? "kalypso only" : agents.filter((a) => s.agents.includes(a.id)).map((a) => a.name).join(", ") || "No agents yet";
@@ -51,13 +61,14 @@ export function McpServers() {
       ) : (
         <div className="card flush">
           <table className="table">
-            <thead><tr><th>Server</th><th>Runs</th><th>Who gets it</th><th>On</th><th /></tr></thead>
+            <thead><tr><th>Server</th><th>Runs</th><th>Who gets it</th><th>Health</th><th>On</th><th /></tr></thead>
             <tbody>
               {servers.map((s) => (
                 <tr key={s.id}>
                   <td><b>{s.name}</b><div className="faint small">{s.transport === "stdio" ? "In the agent's sandbox" : s.transport.toUpperCase()}</div></td>
                   <td className="mono small clip" style={{ maxWidth: 320 }} title={s.transport === "stdio" ? [s.command, ...s.args].join(" ") : s.url}>{s.transport === "stdio" ? [s.command, ...s.args].join(" ") : s.url}</td>
                   <td className="small">{who(s)}</td>
+                  <td className="small"><Health seen={health.filter((h) => h.status.name === s.name)} /></td>
                   <td><Toggle on={s.enabled} onChange={() => toggle(s)} label={`Turn ${s.name} ${s.enabled ? "off" : "on"}`} /></td>
                   <td style={{ whiteSpace: "nowrap", textAlign: "right" }}>
                     <button className="btn ghost sm icon" title={`Edit ${s.name}`} onClick={() => setEditing(s)}><Pencil size={13} /></button>
@@ -72,6 +83,14 @@ export function McpServers() {
       {editing && <McpForm server={editing === "new" ? null : editing} onClose={() => setEditing(null)} onSaved={load} />}
     </>
   );
+}
+
+/** Whether a server answers, as the running agents that have it see it. */
+function Health({ seen }: { seen: McpHealth[] }) {
+  if (!seen.length) return <span className="faint" title="Checked while an agent that has it is running">No agent running</span>;
+  const bad = seen.filter((h) => !h.status.ok);
+  if (!bad.length) return <span>{seen[0].status.tools} tool{seen[0].status.tools === 1 ? "" : "s"}</span>;
+  return <span className="agent-reason bad" title={bad.map((h) => `${h.agent}: ${h.status.error ?? "no answer"}`).join("\n")}>Failing for {bad.map((h) => h.agent).join(", ")}</span>;
 }
 
 /** Widely used servers, filled in for you. Commands run inside the agent's sandbox (Node, no

@@ -66,7 +66,7 @@ function Wizard({ onClose }: { onClose: (mark?: Mark) => void }) {
   };
   const [step, setStep] = useState<StepId | "done" | null>(null);
 
-  const checkEngine = () => api.setupEngine().then(setEngine).catch(() => setEngine({ connected: "none", found: null, os: "linux", podman_cli: false, docker_cli: false }));
+  const checkEngine = () => api.setupEngine().then(setEngine).catch(() => setEngine({ connected: "none", found: null, os: "linux", podman_cli: false, docker_cli: false, starting: false }));
   const checkKey = () => api.setupKeyCheck(ns).then(setKeyCheck).catch((e) => setKeyCheck({ ok: false, message: errorMessage(e) }));
   useEffect(() => { checkEngine(); refresh(); }, []);
   useEffect(() => { if (hasKey && !keyCheck) checkKey(); }, [hasKey]);
@@ -194,7 +194,8 @@ function EngineStep({ engine, recheck, ok, onNext }: { engine: EngineStatus | nu
           <div className="setup-actions"><button className="btn primary" onClick={() => api.appRestart()}><RefreshCw size={13} /> Restart KALYPSO</button></div>
         </>
       )}
-      {engine && !ok && !engine.found && (
+      {engine && !ok && engine.starting && <p className="faint"><Loader2 size={14} className="spin" /> Starting Podman…</p>}
+      {engine && !ok && !engine.found && !engine.starting && (
         <>
           <Problem what="No container engine is running." fix="Do this. KALYPSO checks every few seconds and connects on its own:" />
           <ol className="setup-howto">

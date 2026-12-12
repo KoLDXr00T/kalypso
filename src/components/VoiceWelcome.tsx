@@ -48,8 +48,10 @@ export function VoiceWelcome() {
     try { localStorage.setItem(SEEN, "done"); } catch { /* it just offers again */ }
   };
   const light = (view: string | null) => {
-    document.querySelectorAll(".nav-item.tour-lit").forEach((el) => el.classList.remove("tour-lit"));
-    if (view) document.querySelector(`.nav-item[data-nav="${view}"]`)?.classList.add("tour-lit");
+    document.querySelectorAll(".tour-lit").forEach((el) => el.classList.remove("tour-lit"));
+    // The old rail item carries data-nav; in the Astryx sidebar its icon does.
+    const hit = view && document.querySelector(`[data-nav="${view}"]`);
+    if (hit) (hit.closest(".astryx-side-nav-item, .nav-item") ?? hit).classList.add("tour-lit");
   };
   const close = () => {
     light(null);

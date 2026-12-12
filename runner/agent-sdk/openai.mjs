@@ -17,8 +17,11 @@ import http from "node:http";
 import path from "node:path";
 import readline from "node:readline";
 import { spawn, spawnSync } from "node:child_process";
-import { fromOpenAI, openSession, projectInstructions, toOpenAI } from "./session.mjs";
-import { SUMMARY_PROMPT, afterSummary, clearToolResults, estimate, kTokens, tailStart, thresholds, windowFor } from "./context.mjs";
+import { fromOpenAI, openSession, projectInstructions, toOpenAI, unreachable } from "./session.mjs";
+import { mcpServers } from "./claude-common.mjs";
+import { connectMcp, watchMcp } from "./mcp.mjs";
+import { assembleResponse, fromResponse, toResponses, usesResponses } from "./responses.mjs";
+import { SUMMARY_PROMPT, afterSummary, clearToolResults, estimate, kTokens, resultLimit, tailStart, thresholds, windowFor } from "./context.mjs";
 
 const SOCK = process.env.KALYPSO_GATEWAY_SOCK || "/run/kalypso/gateway/gateway.sock";
 const KEY_FILE = process.env.KALYPSO_GATEWAY_KEY_FILE || "/run/kalypso/secrets/KALYPSO_GATEWAY_KEY";
@@ -57,7 +60,9 @@ const emit = (event) => {
   gathered = "";
   write(event);
 };
-const clip = (s, n = MAX_OUT) => (s.length > n ? s.slice(0, n) + `\n… (${s.length - n} more characters)` : s);
+// The most of a tool's output the model gets: less on a small context window, set below.
+let maxOut = MAX_OUT;
+const clip = (s, n = maxOut) => (s.length > n ? s.slice(0, n) + `\n… (${s.length - n} more characters)` : s);
 const fail = (text, code = 2) => {
   emit({ t: "error", text });
   process.exit(code);
@@ -108,6 +113,8 @@ const RELAY = process.env.KALYPSO_GATEWAY_URL;
 const viaSocket = fs.existsSync(SOCK);
 if (!viaSocket && !RELAY) fail("This sandbox has no way to reach the KALYPSO gateway (no socket, no KALYPSO_GATEWAY_URL).");
 const target = viaSocket ? { socketPath: SOCK } : (() => { const u = new URL(RELAY); return { host: u.hostname, port: Number(u.port || 80) }; })();
+const offline = await unreachable(target);
+if (offline) fail(offline);
 
 /** POST JSON to the gateway; resolves to { status, body } (body parsed when it's JSON). */
 function post(urlPath, payload, timeoutMs = 600_000) {
@@ -139,9 +146,11 @@ function post(urlPath, payload, timeoutMs = 600_000) {
 export function assemble() {
   const message = { role: "assistant", content: "", tool_calls: [] };
   let usage;
+  let finish;
   return {
     chunk(c, onText) {
       if (c?.usage) usage = c.usage;
+      finish = c?.choices?.[0]?.finish_reason ?? finish;
       const d = c?.choices?.[0]?.delta;
       if (!d) return;
       if (typeof d.content === "string" && d.content) {
@@ -161,13 +170,13 @@ export function assemble() {
     },
     done() {
       const tool_calls = message.tool_calls.filter(Boolean);
-      return { choices: [{ message: { role: "assistant", content: message.content || null, ...(tool_calls.length ? { tool_calls } : {}) } }], ...(usage ? { usage } : {}) };
+      return { choices: [{ finish_reason: finish, message: { role: "assistant", content: message.content || null, ...(tool_calls.length ? { tool_calls } : {}) } }], ...(usage ? { usage } : {}) };
     },
   };
 }
 
 /** A streamed model call: like post(), but text goes to `onText` as it arrives. Errors answer as plain JSON. */
-function postStream(urlPath, payload, onText, timeoutMs = 600_000) {
+function postStream(urlPath, payload, onText, parts = assemble(), timeoutMs = 600_000) {
   return new Promise((resolve, reject) => {
     const body = JSON.stringify({ ...payload, stream: true });
     const req = http.request(
@@ -175,7 +184,6 @@ function postStream(urlPath, payload, onText, timeoutMs = 600_000) {
       (res) => {
         res.setEncoding("utf8");
         const sse = res.statusCode === 200 && /event-stream/.test(String(res.headers["content-type"] ?? ""));
-        const parts = assemble();
         let data = "";
         let buf = "";
         res.on("data", (c) => {
@@ -192,7 +200,9 @@ function postStream(urlPath, payload, onText, timeoutMs = 600_000) {
           }
         });
         res.on("end", () => {
-          if (sse) return resolve({ status: 200, body: parts.done(), headers: res.headers });
+          if (sse) {
+            try { return resolve({ status: 200, body: parts.done(), headers: res.headers }); } catch (e) { return reject(e); }
+          }
           let parsed = data;
           try { parsed = JSON.parse(data); } catch { /* not JSON: keep the text */ }
           resolve({ status: res.statusCode, body: parsed, headers: res.headers });
@@ -269,7 +279,7 @@ const TOOLS = [
     name: "write_file",
     description: "Create or overwrite a file with this content.",
     parameters: { type: "object", properties: { path: { type: "string" }, content: { type: "string" } }, required: ["path", "content"] },
-    policy: (a) => ({ kind: "file_write", path: inWork(a.path), content: String(a.content ?? "").slice(0, 4000) }),
+    policy: (a) => ({ kind: "file_write", path: inWork(a.path), content: String(a.content ?? "") }),
     summary: (a) => a.path,
     run: async (a) => {
       fs.mkdirSync(path.dirname(inWork(a.path)), { recursive: true });
@@ -281,14 +291,14 @@ const TOOLS = [
     name: "edit_file",
     description: "Replace one exact piece of text in a file with another. old_text must appear exactly once.",
     parameters: { type: "object", properties: { path: { type: "string" }, old_text: { type: "string" }, new_text: { type: "string" } }, required: ["path", "old_text", "new_text"] },
-    policy: (a) => ({ kind: "file_write", path: inWork(a.path), content: String(a.new_text ?? "").slice(0, 4000) }),
+    policy: (a) => ({ kind: "file_write", path: inWork(a.path), content: String(a.new_text ?? "") }),
     summary: (a) => a.path,
     run: async (a) => {
       const file = inWork(a.path);
       const text = fs.readFileSync(file, "utf8");
       const n = text.split(String(a.old_text)).length - 1;
       if (n !== 1) return `not changed: old_text appears ${n} times in ${file} (it must appear exactly once)`;
-      fs.writeFileSync(file, text.replace(String(a.old_text), String(a.new_text)));
+      fs.writeFileSync(file, text.replace(String(a.old_text), () => String(a.new_text ?? "")));
       return `edited ${file}`;
     },
   },
@@ -304,6 +314,9 @@ const TOOLS = [
     },
   },
 ];
+// MCP servers KALYPSO gives this agent (Toolkit, #25).
+const mcp = await connectMcp(mcpServers(process.env.KALYPSO_MCP, path.dirname(KEY_FILE), (text) => emit({ t: "status", text }), process.env));
+TOOLS.push(...mcp.tools);
 const byName = Object.fromEntries(TOOLS.map((t) => [t.name, t]));
 const toolSpecs = TOOLS.map((t) => ({ type: "function", function: { name: t.name, description: t.description, parameters: t.parameters } }));
 
@@ -333,6 +346,7 @@ const system = [
   "Never answer with a bare refusal. If you can't or shouldn't do something, say why in one sentence and what you can do instead, then keep helping: one thing you decline doesn't change how you answer anything else.",
   repo && `You work in the GitHub repository ${repo}, cloned at ${WORK}, on your own branch ${branch}. Commit your work there. To share it, push your branch (git push -u origin ${branch}) and open a pull request with: gh-api POST /repos/${repo}/pulls '{"title":"…","head":"${branch}","base":"<default branch>","body":"…"}'. Never push to main or master, and never force-push.`,
   "Work step by step, check your results (run the tests), and finish with a short summary of what you did.",
+  mcp.tools.length && "Tools named mcp__<server>__<tool> come from MCP servers the user gave you.",
   skills.length && `Skills you have. When a task matches one, read its file with read_file first and follow it:\n${skills.map((k) => `- ${k.name}: ${k.description} (${k.file})`).join("\n")}`,
   role && `Your role: ${role}`,
   projectInstructions(WORK, true),
@@ -360,24 +374,38 @@ else {
 let synced = messages.length;
 
 // Context management (#127): the window, the two thresholds, and the last prompt's real size.
-const WINDOW = windowFor(PROVIDER, MODEL);
+const WINDOW = await windowFor(PROVIDER, MODEL, { ask: () => ask(`/${PROVIDER}/models`) });
+maxOut = resultLimit(WINDOW, MAX_OUT);
 const LIMITS = thresholds(WINDOW);
 let promptTokens = 0;
+
+/** GET from the gateway, or null: only for things it can do without. */
+function ask(urlPath) {
+  return new Promise((resolve) => {
+    const req = http.get({ ...target, path: urlPath, headers: { authorization: `Bearer ${key}` }, timeout: 5_000 }, (res) => {
+      let data = "";
+      res.on("data", (c) => (data += c));
+      res.on("end", () => { try { resolve(JSON.parse(data)); } catch { resolve(null); } });
+    });
+    req.on("timeout", () => req.destroy());
+    req.on("error", () => resolve(null));
+  });
+}
 
 /** Before each model call: clear old tool output, then summarize, when the prompt gets too big. */
 async function manageContext() {
   let used = Math.max(promptTokens, estimate(messages));
   if (used < LIMITS.clearAt) return;
-  const c = clearToolResults(messages);
+  const c = clearToolResults(messages, LIMITS.keep);
   // Clearing rewrites the cached prefix: only worth it when it frees a good share.
-  if (c.cleared && c.freed >= Math.max(5_000, used * 0.1)) {
+  if (c.cleared && c.freed >= Math.max(Math.min(5_000, WINDOW * 0.05), used * 0.1)) {
     messages = c.messages;
     used = Math.max(0, used - c.freed);
     promptTokens = 0;
     emit({ t: "status", text: `Cleared ${c.cleared} old tool result${c.cleared === 1 ? "" : "s"} to stay within the context (about ${kTokens(c.freed)} tokens freed; KALYPSO keeps the full history)` });
   }
   if (used < LIMITS.compactAt) return;
-  const start = tailStart(messages);
+  const start = tailStart(messages, undefined, LIMITS.compactAt);
   if (start < 0) return;
   save();
   emit({ t: "status", text: `Summarizing the conversation to carry on (about ${kTokens(used)} tokens of ${kTokens(WINDOW)})` });
@@ -447,7 +475,23 @@ function waitFor(res, attempt) {
 /** One model call, retried through rate limits and passing server errors, saying so in the transcript. */
 // Replies stream in; a provider that refuses streaming gets plain calls from then on.
 let streaming = process.env.KALYPSO_STREAM !== "0";
+// OpenAI's reasoning models use the Responses API; a server behind OPENAI_BASE_URL that doesn't
+// have it gets Chat Completions from then on.
+let responses = usesResponses(PROVIDER, MODEL);
 async function call(payload) {
+  if (responses) {
+    const p = toResponses(payload);
+    const url = `/${PROVIDER}/responses`;
+    let res = streaming ? await postStream(url, p, delta, assembleResponse()) : await post(url, p);
+    if (streaming && res.status === 400 && /stream/i.test(JSON.stringify(res.body ?? ""))) {
+      streaming = false;
+      res = await post(url, p);
+    }
+    if (res.status === 404 && !/model/i.test(JSON.stringify(res.body ?? ""))) responses = false;
+    else return res.status === 200 && res.body?.output ? { ...res, body: fromResponse(res.body) } : res;
+  }
+  // Only the Responses API knows `items`.
+  payload = { ...payload, messages: payload.messages.map(({ items: _, ...m }) => m) };
   if (!streaming) return post(`/${PROVIDER}/chat/completions`, payload);
   const res = await postStream(`/${PROVIDER}/chat/completions`, payload, delta);
   if (res.status === 400 && /stream/i.test(JSON.stringify(res.body ?? ""))) {
@@ -503,7 +547,13 @@ async function work(task) {
       return;
     }
     // Keep only what the API accepts back.
-    messages.push({ role: "assistant", content: msg.content ?? "", ...(msg.tool_calls?.length ? { tool_calls: msg.tool_calls } : {}) });
+    messages.push({ role: "assistant", content: msg.content ?? "", ...(msg.tool_calls?.length ? { tool_calls: msg.tool_calls } : {}), ...(msg.items ? { items: msg.items } : {}) });
+    if (res.body.choices[0].finish_reason === "length" && !msg.content?.trim() && !msg.tool_calls?.length) {
+      emit({ t: "error", text: `${MODEL} used its whole output limit thinking and didn't answer. Lower this agent's effort, or split the work into smaller steps.` });
+      messages.pop();
+      save();
+      return;
+    }
     if (msg.content?.trim()) emit({ t: "text", text: msg.content.trim() });
     const calls = msg.tool_calls ?? [];
     if (!calls.length) { finished = true; break; }
@@ -547,6 +597,7 @@ async function work(task) {
   emit({ t: "result", ok: finished, text: finished ? `Done · ${turns} turn${turns === 1 ? "" : "s"}${used}` : `Stopped at its limit of ${MAX_TURNS} turns${used}` });
 }
 
+if (process.env.KALYPSO_MCP) watchMcp(mcp.check, emit);
 emit({ t: "ready", text: `${PROVIDER}/${MODEL} · ${TOOLS.length} tools` });
 
 // The task first, then whatever arrives on stdin, one at a time, until stdin closes.
@@ -572,5 +623,6 @@ rl.on("line", (line) => {
 rl.on("close", async () => {
   while (busy || queue.length) await new Promise((r) => setTimeout(r, 200));
   await store.flush();
+  await mcp.close();
   process.exit(0);
 });

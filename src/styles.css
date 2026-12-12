@@ -9,7 +9,7 @@
    on the white theme). Status uses the same palette: running is the accent, warnings are grey,
    errors are drawn inverted so they still stand out without red. */
 :root,
-[data-theme="black"] {
+[data-kalypso-theme="black"] {
   color-scheme: dark;
   --bg: #000000;
   --surface: #000000;
@@ -31,7 +31,7 @@
   --pop-shadow: 0 16px 40px -16px rgba(0, 0, 0, 0.8);
 }
 
-[data-theme="white"] {
+[data-kalypso-theme="white"] {
   color-scheme: light;
   --bg: #ffffff;
   --surface: #ffffff;
@@ -54,7 +54,7 @@
 }
 
 /* Blossom: a soft pink page with plum text and a rose accent. Still flat: tints, no gradients. */
-[data-theme="blossom"] {
+[data-kalypso-theme="blossom"] {
   color-scheme: light;
   --bg: #fdf1f5;
   --surface: #fdf1f5;
@@ -77,14 +77,14 @@
 }
 
 /* Cards are filled, not outlined: a tint of the text colour over the page, so every theme gets them for free. */
-:root, [data-theme] {
+:root, [data-kalypso-theme] {
   --card: color-mix(in srgb, var(--text) 5%, var(--page-bg));
   --card-2: color-mix(in srgb, var(--text) 8%, var(--page-bg));
   --card-3: color-mix(in srgb, var(--text) 11%, var(--page-bg));
 }
 
 /* Custom: the user picks bg, text and accent; every other surface is mixed from them. */
-[data-theme="custom"] {
+[data-kalypso-theme="custom"] {
   --surface: var(--bg);
   --surface-2: color-mix(in srgb, var(--text) 5%, var(--bg));
   --hover: color-mix(in srgb, var(--text) 8%, var(--bg));
@@ -131,7 +131,7 @@ body {
   -webkit-font-smoothing: antialiased;
   overflow: hidden;
 }
-button, input, select, textarea { font: inherit; color: inherit; }
+@layer reset { button, input, select, textarea { font: inherit; color: inherit; } }
 h1, h2, h3 { margin: 0; font-weight: 600; }
 h1 { font-size: 22px; letter-spacing: -0.02em; line-height: 1.25; }
 h2 { font-size: 14px; letter-spacing: -0.01em; }
@@ -612,7 +612,7 @@ kbd { font-family: var(--mono); font-size: 10.5px; line-height: 1; padding: 3px 
   display: flex; flex-direction: column; gap: 10px; padding: 14px; background: var(--surface);
   border: 1px solid var(--accent-hi); border-radius: 12px; box-shadow: var(--pop-shadow); animation: pop-in 0.22s var(--spring);
 }
-.approval-action { display: block; padding: 8px 10px; border-radius: var(--radius-sm); background: var(--card-2); font-family: var(--mono); font-size: 12px; overflow-wrap: anywhere; }
+.approval-action { display: block; white-space: pre-wrap; max-height: 40vh; overflow: auto; padding: 8px 10px; border-radius: var(--radius-sm); background: var(--card-2); font-family: var(--mono); font-size: 12px; overflow-wrap: anywhere; }
 
 /* Reduce motion: from Settings, or the system setting. */
 .reduce-motion *, .reduce-motion *::before, .reduce-motion *::after { animation-duration: 0.001ms !important; animation-iteration-count: 1 !important; transition-duration: 0.001ms !important; scroll-behavior: auto !important; }
@@ -779,5 +779,5 @@ button.repo-row:hover, button.repo-row:focus-visible { background: var(--hover);
 .voice-tour-line { margin: 0; font-size: 21px; line-height: 1.45; letter-spacing: -.01em; color: var(--text); text-wrap: balance; }
 .voice-tour.on-page .voice-tour-line { font-size: 15px; line-height: 1.5; text-shadow: 0 0 18px var(--bg), 0 0 6px var(--bg); }
 .voice-tour-skip { position: fixed; top: 18px; right: 20px; }
-.nav-item.tour-lit { position: relative; color: var(--text) !important; background: color-mix(in srgb, var(--accent) 20%, transparent) !important; box-shadow: 0 0 0 1px color-mix(in srgb, var(--accent-hi) 70%, transparent); border-radius: 8px; transition: background .3s, box-shadow .3s; }
+.nav-item.tour-lit, .astryx-side-nav-item.tour-lit { position: relative; color: var(--text) !important; background: color-mix(in srgb, var(--accent) 20%, transparent) !important; box-shadow: 0 0 0 1px color-mix(in srgb, var(--accent-hi) 70%, transparent); border-radius: 8px; transition: background .3s, box-shadow .3s; }
 @media (prefers-reduced-motion: reduce) { .voice-tour, .voice-tour-orb { transition: none; } }
